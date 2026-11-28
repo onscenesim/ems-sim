@@ -73,6 +73,7 @@ function orderedDestination(seed, text) {
     // Players commonly use "Lakeview" rather than the full CAD name. Only
     // accept a distinctive whole first word; ambiguous names stay ambiguous.
     const first = name.split(/\s+/)[0];
+    if (first === 'university' && /\buni\b/i.test(text)) return true;
     return first.length >= 4 && !['saint', 'mount', 'medical', 'general'].includes(first)
       && new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text);
   });
@@ -92,6 +93,19 @@ function correctedDestination(session, text) {
 function destinationDepartureOrdered(seed, text) {
   return departureOrdered(text) || commandClauses(text).some(clause => orderedDestination(seed, clause.text)
     && /^(?:please\s+)?(?:let'?s\s+)?(?:redirect|reroute|divert|switch|change|depart|drive|transport|head|go|leave|roll|take (?:him|her|them|the patient))\b/i.test(clause.text));
+}
+
+function departureConfirmation(session, text) {
+  if (session.closed || session.arrivedAtHospital
+      || /\b(?:wait|hold off|once|when|until)\b/i.test(text)
+      || ordered(text, /\b(?:pull over|park (?:the )?(?:rig|ambulance|unit)|stop (?:the )?(?:rig|ambulance|unit|driving|transport))\b/i)) return null;
+  if (!destinationDepartureOrdered(session.seed, text) && !correctedDestination(session, text)) return null;
+  const destination = orderedDestination(session.seed, text) || session.transportDest || 'nearest';
+  if (session.moving && destination === session.transportDest) return null;
+  const hospitals = session.seed.hospitals || REGIONS.find(r => r.id === session.seed.region)?.hospitals;
+  return { key: `depart_transport|${destination}`, procedure_id: 'depart_transport', destination,
+    label: `DEPART FOR ${hospitals?.[destination]?.name || 'THE HOSPITAL'}`.toUpperCase(),
+    matched: null, reason: null, sentence: text };
 }
 
 function hospitalReportDestination(session, text, reportMode) {
@@ -204,5 +218,5 @@ function transportStatus(session) {
 }
 
 module.exports = { roadNetwork, origin, drive, travelSeconds, legacyEta, orderedDestination, correctedDestination,
-  destinationDepartureOrdered, hospitalReportDestination, transportContext, typedTransportSkip,
+  destinationDepartureOrdered, departureConfirmation, hospitalReportDestination, transportContext, typedTransportSkip,
   monitoringTransport, hospitalArrival, significantTransportChange, transportStatus };

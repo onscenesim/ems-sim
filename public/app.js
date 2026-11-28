@@ -1687,7 +1687,7 @@ function showProcConfirm(msg, opts, items) {
     info.className = 'proc-confirm-info';
     const name = document.createElement('div');
     name.className = 'proc-confirm-name';
-    name.textContent = (OBSTRUCTION_PROCS.has(item.procedure_id) ? 'REMOVE OBSTRUCTION' : item.procedure_id.replace(/_/g, ' ').toUpperCase())
+    name.textContent = (item.label || (OBSTRUCTION_PROCS.has(item.procedure_id) ? 'REMOVE OBSTRUCTION' : item.procedure_id.replace(/_/g, ' ').toUpperCase()))
       + (item.matched && item.matched !== item.procedure_id ? ` ("${item.matched}")` : '')
       + (item.targets?.length > 1 ? ` — ${item.targets.length} rolls (${item.targets.join(', ')})` : '');
     info.appendChild(name);
@@ -1857,7 +1857,7 @@ function showDestinationPanel(chosenKey = null) {
       btn.disabled = true;
       if (key === chosenKey) btn.classList.add('chosen');
     } else {
-      btn.addEventListener('click', () => chooseDestination(hosp.name, wrap));
+      btn.addEventListener('click', () => chooseDestination(hosp.name, wrap, key));
     }
     return btn;
   };
@@ -1871,7 +1871,7 @@ function showDestinationPanel(chosenKey = null) {
   scrollBottom();
 }
 
-function chooseDestination(name, wrap) {
+function chooseDestination(name, wrap, key) {
   if (!name) return;
   // Lock the panel so it can't double-fire; mark the picked option.
   wrap.querySelectorAll('.dest-opt').forEach(b => {
@@ -1884,7 +1884,8 @@ function chooseDestination(name, wrap) {
   // Explicit transport — the same order a typed "transport to X" would send,
   // so the engine's [EN_ROUTE] handling is identical. This is deliberate, not
   // the accidental transport that mere presentation must never cause.
-  sendTurn(`Transport to ${name}.`);
+  // Clicking a named destination is already the player's explicit confirmation.
+  sendTurn(`Transport to ${name}.`, { isReport: false, resolved: true, procAllow: [`depart_transport|${key}`] });
 }
 
 // Lock the destination panel once the unit is actually rolling (by click or by a

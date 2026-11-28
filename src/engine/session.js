@@ -6,7 +6,7 @@ const { prepareIncident, reconcileIncident, enforceIncidentState, diversionRerou
 const { reviewText } = require('./instructor');
 const { roadNetwork, origin, drive, travelSeconds, legacyEta, orderedDestination, typedTransportSkip,
   monitoringTransport, hospitalArrival, significantTransportChange, transportStatus,
-  correctedDestination, destinationDepartureOrdered, transportContext } = require('./transport');
+  correctedDestination, destinationDepartureOrdered, departureConfirmation, transportContext } = require('./transport');
 const { transportNarrationIssues } = require('./transport-authority');
 const { logEvent, closeScenario } = require('./logger');
 const { detectWithConfirmation, splitCareCheckpoint, getProcedure, rollProcedure, PRECHARGE_RE } = require('./dice');
@@ -801,8 +801,10 @@ class Session {
     const previousCrew = this.crewStatus;
     const wasArrived = this.arrivedAtHospital;
     const wasDriving = this.moving && !transportParked && !wasArrived;
+    const departureOrder = !reportMode && !skipMode ? departureConfirmation(this, userText) : null;
+    const departureDenied = departureOrder && (procOverrides.deny || []).includes(departureOrder.key);
     const correctedDest = !reportMode && correctedDestination(this, userText);
-    const departureAuthorized = !reportMode && !loadDenied
+    const departureAuthorized = !reportMode && !loadDenied && !departureDenied
       && (Boolean(skipMode && skipMode !== 'to_ambulance') || destinationDepartureOrdered(this.seed, userText) || Boolean(correctedDest));
     const changesRoute = departureAuthorized && (REROUTE_RE.test(userText) || Boolean(correctedDest));
     const explicitDest = changesRoute ? orderedDestination(this.seed, userText) : null;
@@ -810,8 +812,15 @@ class Session {
     const resuming = departureAuthorized && /\b(?:resume|continue driving|keep driving|start driving|pull back out|roll out)\b/i.test(userText);
     let diversionArrival = !this.incident && ['to_hospital', 'to_arrival'].includes(skipMode);
     let incidentContext = prepareIncident(this, userText, reportMode, skipMode, wantsLoad);
+    if (departureDenied) incidentContext.rerouteDest = null;
     skipMode = incidentContext.skipMode;
     const arrivalSkip = ['to_hospital', 'to_arrival'].includes(skipMode);
+    const driverAvailable = this.crewStatus?.driver === 'anonymous'
+      || (this.seed.crew_transport_driver && this.seed.crew_transport_driver !== this.seed.crew_partner)
+      || !['incapacitated', 'unavailable'].includes(this.crewStatus?.partner);
+    const departureRequired = departureOrder && departureAuthorized && !wasDriving && !skipMode
+      && (this.hasLoaded || wantsLoad) && driverAvailable && !incidentContext.blocked
+      ? departureOrder.destination : null;
     const remainingBefore = this._remainingTransportMinutes();
     const monitoringDrive = !reportMode && !skipMode && !stopping && wasDriving
       && network.ground[previousDest] && monitoringTransport(this, userText);
@@ -928,6 +937,11 @@ class Session {
     }
     const cadContext = transportContext(this);
     if (cadContext) messageText += '\n\n' + cadContext;
+    if (departureRequired) {
+      const hospital = this.seed.hospitals?.[departureRequired]?.name || departureRequired;
+      messageText += `\n\n[SYSTEM DEPARTURE ORDER: The provider has explicitly ordered transport to ${hospital}. The patient is loaded or being loaded this turn and a driver is available. Complete the ordered care, then DEPART in this same response. This is not destination discussion and needs no second go-ahead. Emit [EN_ROUTE:${departureRequired}], put the assigned driver in the cab and end just departing; CAD will track the drive. Do not arrive or give a handoff this turn.]`;
+    }
+    if (departureDenied) messageText += '\n\n[SYSTEM NOTE: The provider crossed off the departure order in confirmation. Do not start or redirect transport from this message. If already driving, continue the existing route; otherwise keep the ambulance parked. Perform the other confirmed care.]';
     // Deterministic load directive — force the model to resolve loading atomically
     // this turn instead of deferring it, so narration and the [LOADING] tag agree.
     if (wantsLoad && !incidentBlocksLoad()) {
@@ -1058,6 +1072,7 @@ class Session {
         // Active incidents have their own deterministic transport reconciler.
         departureAllowed: diversionBlocked ? Boolean(rerouteDest)
           : departureAuthorized || (wasDriving && !stopping) || Boolean(this.incident && !this.incident.resolved),
+        departureRequired,
         loadingAllowed: wantsLoad || Boolean(skipMode) || departureAuthorized || this.hasLoaded || Boolean(this.incident && !this.incident.resolved),
         destination: this.transportDest, routeChangeAllowed: changesRoute || Boolean(skipMode) || Boolean(this.incident && !diversionBlocked),
         suppressed: [...suppressed, ...checked.suppressed], access: checked.access, rolls: checked.rolls,
@@ -1069,6 +1084,7 @@ class Session {
         elapsedMinutes: Math.max(0, (parseTimeTag(text).timeMinutes ?? incidentTurnStart) - incidentTurnStart),
         blocked: Boolean(incidentContext.blocked), arriving: diversionArrival,
       }));
+      if (departureRequired && hospitalArrival(this.seed, text)) issues.push('The order starts transport from the recorded position. End this turn departing, not arriving at the hospital.');
       return issues;
     };
     const authorityProblems = authorityIssues(rawReply);
@@ -1121,8 +1137,9 @@ class Session {
     }
 
     rawReply = reconcileIncident(this, rawReply, incidentContext, parseEventTags(rawReply).transportDest, userText, parseTimeTag(rawReply).timeMinutes);
-    if (incidentContext.recoveredDestination) {
-      const routeTag = `[EN_ROUTE:${incidentContext.recoveredDestination}]`;
+    const committedDeparture = incidentContext.recoveredDestination || departureRequired;
+    if (committedDeparture) {
+      const routeTag = `[EN_ROUTE:${committedDeparture}]`;
       rawReply = /\[EN_ROUTE[^\]]*\]/i.test(rawReply)
         ? rawReply.replace(/\[EN_ROUTE[^\]]*\]/gi, routeTag)
         : rawReply.replace(/(?=\[(?:CREW_STATUS|PATIENT_FOCUS|VITALS|TIME):)/, routeTag + '\n');
@@ -1162,9 +1179,9 @@ class Session {
     // declaring it `const` threw "Assignment to constant variable" and 500'd every
     // depart-without-separate-load turn (e.g. skip-to-hospital straight from scene).
     let { cleanedReply: eventClean, loading, enRoute, transportDest } = parseEventTags(timeClean);
-    if (incidentContext.recoveredDestination) {
+    if (committedDeparture) {
       enRoute = true;
-      transportDest = incidentContext.recoveredDestination;
+      transportDest = committedDeparture;
     }
     const { cleanedReply: baseClean, baseContact } = parseBaseContactTag(eventClean);
     // [ACCESS STATE ...] / [ACCESS ...] is a server-only ledger tag injected into
@@ -1348,7 +1365,7 @@ class Session {
     if (!loadOrdered && !skipMode && !enRoute) loading = false;
     if (loading) this.hasLoaded = true;
     if (enRoute) this.moving = true; // ambulance is rolling — CPR DC increases
-    if (incidentContext.recoveredDestination) {
+    if (committedDeparture) {
       const separateDriver = this.crewStatus?.driver === 'anonymous'
         || (this.seed.crew_transport_driver && this.seed.crew_transport_driver !== this.seed.crew_partner);
       this.crewStatus = { ...this.crewStatus, partner: separateDriver ? 'in_back' : 'driving' };

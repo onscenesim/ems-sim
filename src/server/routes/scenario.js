@@ -22,7 +22,7 @@ const { detectAllProcedures, splitCareCheckpoint } = require('../../engine/dice'
 const { SHOCK_PROC_IDS, resolveShock } = require('../../engine/shock');
 const { hasCardiacMonitor, unavailableProcedure } = require('../../engine/equipment');
 const { LOAD_REQUEST_RE, LOAD_QUESTION_RE } = require('../../engine/session');
-const { typedTransportSkip } = require('../../engine/transport');
+const { typedTransportSkip, departureConfirmation } = require('../../engine/transport');
 
 const { operationsFor, operationError } = require('../../engine/operations');
 const { currentPlayer } = require('./auth');
@@ -624,6 +624,8 @@ router.post('/:id/turn', async (req, res) => {
         sentence:     (msg.match(LOAD_REQUEST_RE) || [''])[0],
       });
     }
+    const departure = departureConfirmation(session, msg);
+    if (departure) items.push(departure);
     if (items.length > 0) return res.json({ needs_confirmation: items });
   }
 

@@ -6,7 +6,15 @@ const DEPARTURE_NARRATION = /\b(?:ambulance|rig|unit|truck)\b[^.!?\n]{0,30}\b(?:
 const NEGATIVE = /\b(?:no|not|never|cannot|can't|unable|unavailable|unusable|held|withheld|hold|deferred|pending|without|unadministered|unperformed|declin\w*|refus\w*)\b/i;
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function sceneAuthorityIssues(reply, { departureAllowed, loadingAllowed, destination, routeChangeAllowed, suppressed = [], access = [], rolls = [] }) {
+function departureNarrated(reply) {
+  const prose = reply.replace(/\[[^\]]*\]/g, '');
+  return prose.split(/[.!?\n]/).some(sentence => !NEGATIVE.test(sentence)
+    && !/\b(?:if|when|once|before|until|will|would|should|ready|waiting|await|other|backup|replacement|engine|police|cruiser)\b/i.test(sentence)
+    && (DEPARTURE_NARRATION.test(sentence)
+      || /\b(?:ambulance|rig|unit|truck|medic\s*\d+)\b[^.!?\n]{0,35}\b(?:departs?|departed|redirects?|rolls? (?:away|toward)|starts? (?:moving|driving)|begins? transport)\b/i.test(sentence)));
+}
+
+function sceneAuthorityIssues(reply, { departureAllowed, departureRequired = null, loadingAllowed, destination, routeChangeAllowed, suppressed = [], access = [], rolls = [] }) {
   const issues = [];
   const prose = reply.replace(/\[[^\]]*\]/g, '');
   if (!departureAllowed && (/\[EN_ROUTE\b/i.test(reply)
@@ -15,6 +23,13 @@ function sceneAuthorityIssues(reply, { departureAllowed, loadingAllowed, destina
   }
   if (!loadingAllowed && /\[LOADING\]/i.test(reply)) issues.push('No patient-loading order occurred. Do not emit LOADING or load the patient.');
   const route = reply.match(/\[EN_ROUTE:\s*(nearest|major)\]/i)?.[1].toLowerCase();
+  if (departureRequired) {
+    const parked = prose.split(/[.!?\n]/).some(sentence => /\b(?:ambulance|rig|unit|truck)\b[^.!?\n]{0,35}\b(?:remains?|stays?|is still)\s+(?:parked|stationary|stopped)\b/i.test(sentence));
+    if ((!/\[EN_ROUTE\b/i.test(reply) && !departureNarrated(reply)) || parked) {
+      issues.push(`The loaded patient has an explicit departure order to ${departureRequired}. Complete the ordered care and depart in this turn; do not ask for another go-ahead or leave the rig parked. Emit EN_ROUTE with the ordered destination.`);
+    }
+    if (route && route !== departureRequired) issues.push(`The departure destination is ${departureRequired}; do not drive to or tag ${route}.`);
+  }
   if (destination && route && route !== destination && !routeChangeAllowed) {
     issues.push(`No reroute was ordered. Retain destination=${destination}; do not narrate or tag a different destination.`);
   }
@@ -39,4 +54,4 @@ function sceneAuthorityIssues(reply, { departureAllowed, loadingAllowed, destina
   return [...new Set(issues)];
 }
 
-module.exports = { sceneAuthorityIssues };
+module.exports = { sceneAuthorityIssues, departureNarrated };

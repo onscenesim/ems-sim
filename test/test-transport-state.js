@@ -21,6 +21,7 @@ const { Session } = require('../src/engine/session');
 const { rollScenario } = require('../src/engine/roller');
 const { roadNetwork, origin, drive, travelSeconds, orderedDestination } = require('../src/engine/transport');
 const { restoreSession, deleteSession } = require('../src/server/sessionStore');
+const router = require('../src/server/routes/scenario');
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
 function scene(text, minute, tags = '', partner = 'on_scene') {
@@ -44,6 +45,124 @@ function session(difficulty = 'NORMAL', atHospital = true) {
   drafts = []; requests = [];
   return s;
 }
+
+function loadedScene(difficulty = 'NORMAL') {
+  const seed = rollScenario({ random_seed: 'missed-university-departure', region_id: 'SUBURBAN', provider_level: 'ALS', category: 'neuro', difficulty });
+  Object.assign(seed, { weather_id: 'rain', complication_type: 'none', routine_er_divert: false,
+    catastrophe: null, backup_present_on_arrival: false, crew_partner: 'Darnell Hughes', crew_transport_driver: 'Darnell Hughes' });
+  const s = new Session(seed);
+  s.hasLoaded = true; s.sceneMinute = 5.5;
+  s.crewStatus = { partner: 'on_scene', captain: 'not_on_scene', driver: null };
+  s.messages = [{ role: 'user', content: 'Load the patient.' },
+    { role: 'assistant', content: scene('The patient is secured inside the ambulance.', 5.5) }];
+  s.turns = [{ user: 'Load the patient.', assistant: 'The patient is secured inside the ambulance.', sceneMinute: 5.5 }];
+  drafts = []; requests = [];
+  return s;
+}
+
+test('the exact bundled University departure executes without another go-ahead in every mode', async () => {
+  for (const difficulty of ['EASY', 'NORMAL', 'HARD', 'BLACK_CLOUD']) {
+    const s = loadedScene(difficulty);
+    const order = 'Recovery position. 0 degree bed angle (for now.) 12 lead EKG. Check pupils. Obtain IV access. Go to university, tell Cap to meet us enroute.';
+    const parked = scene('Hughes steps back inside, shutting the rig door. Hughes: "University is ready for our update. Whenever you are ready to roll, give the word."', 9);
+    const moving = scene('The patient is positioned, pupils checked and the requested ECG and IV attempt completed. The ambulance pulls away toward University Medical Center.', 9);
+    drafts = [parked, moving];
+    const random = Math.random; Math.random = () => .99;
+    let result;
+    try { result = await s.send(order); } finally { Math.random = random; }
+    assert.equal(requests.length, 2, difficulty);
+    assert.match(requests[0].at(-1).content, /DEPARTURE ORDER/);
+    assert.equal(result.enRoute, true);
+    assert.equal(result.transportDest, 'major');
+    assert.equal(s.moving, true);
+    assert.equal(s.departSceneMinute, 9);
+    assert.equal(s.crewStatus.partner, 'driving', 'a stale parked footer cannot undo an executed departure');
+    assert.equal(s.turns.length, 2, 'the rejected draft is not another saved turn');
+    assert.doesNotMatch(s.messages.at(-1).content, /Whenever you are ready/);
+    assert.match(s.messages.at(-1).content, /\[EN_ROUTE:major\]/);
+    assert.equal(result.rolls.filter(r => !r.no_roll).length, 2, 'repair reuses the two original skill rolls');
+    drafts = [scene('Monitoring continues in the back.', 10)];
+    await s.send('Cycle NIBP');
+    assert.equal(s.transportStatus().eta_seconds, 1815, 'one minute of actual driving reduces the rain-adjusted 31:15 route');
+  }
+});
+
+test('two parked drafts cannot consume scene time after a clear departure order', async () => {
+  const s = loadedScene(); const before = structuredClone(s);
+  const parked = scene('The ambulance remains parked. Hughes: "Say when you are ready to roll."', 6);
+  drafts = [parked, parked];
+  await assert.rejects(s.send('Go to University.'), /No changes were saved/);
+  assert.deepEqual(structuredClone(s), before);
+});
+
+test('destination selection, questions, quoted orders and explicit holds do not force departure', async () => {
+  for (const order of ['University Medical Center.', 'Select University Medical Center.', 'Should we go to University?',
+    'If stable, go to University.', 'Tell the patient "go to University".', 'Wait for backup before we go to University.',
+    'Go to University. Stop the ambulance briefly to finish the ECG.']) {
+    const s = loadedScene();
+    drafts = [scene('The patient remains loaded in the parked ambulance.', 6)];
+    await s.send(order);
+    assert.equal(s.moving, false, order);
+    assert.equal(requests.length, 1, order);
+  }
+});
+
+test('an active server incident still blocks a newly ordered departure', async () => {
+  const s = loadedScene();
+  s.seed.complication_type = 'catastrophic'; s.seed.catastrophe = { id: 'ambulance_wont_start' };
+  drafts = [scene('The ambulance will not start. Request replacement transport.', 6)];
+  await s.send('Go to University.');
+  assert.equal(s.incident.resolved, false);
+  assert.equal(s.moving, false);
+  assert.equal(requests.length, 1);
+});
+
+test('typed generic and named departures appear in the real confirmation panel before state changes', async () => {
+  for (const [message, destination] of [['Go to hospital.', 'nearest'], ['Go to Uni.', 'major'], ['Go to University.', 'major'], ['Go to Lakeview.', 'nearest']]) {
+    const id = randomUUID(), ownerId = 'departure-confirmation-owner';
+    const s = restoreSession({ ...structuredClone(loadedScene()), id, ownerId });
+    const handler = router.stack.find(entry => entry.route?.path === '/:id/turn').route.stack[0].handle;
+    let payload;
+    const response = { status() { return this; }, json(value) { payload = value; return this; } };
+    await handler({ params: { id }, headers: { cookie: `ems_owner=${ownerId}` }, body: { message, operation_id: randomUUID() } }, response);
+    assert.equal(payload.needs_confirmation.length, 1, message);
+    assert.equal(payload.needs_confirmation[0].key, `depart_transport|${destination}`);
+    assert.match(payload.needs_confirmation[0].label, destination === 'major' ? /UNIVERSITY MEDICAL CENTER/ : /LAKEVIEW COMMUNITY HOSPITAL/);
+    assert.equal(s.sceneMinute, 5.5);
+    assert.equal(s.moving, false);
+    assert.equal(requests.length, 0, 'no model call before the player confirms');
+    deleteSession(id);
+  }
+});
+
+test('confirmed bundled care departs once and crossing off departure preserves the other orders', async () => {
+  for (const proceed of [true, false]) {
+    const id = randomUUID(), ownerId = 'departure-confirmation-owner';
+    const s = restoreSession({ ...structuredClone(loadedScene()), id, ownerId });
+    const handler = router.stack.find(entry => entry.route?.path === '/:id/turn').route.stack[0].handle;
+    async function turn(body) {
+      let payload;
+      await handler({ params: { id }, headers: { cookie: `ems_owner=${ownerId}` }, body },
+        { status() { return this; }, json(value) { payload = value; return this; } });
+      return payload;
+    }
+    const body = { message: 'Check pupils. Go to Uni.', operation_id: randomUUID() };
+    const proposed = await turn(body);
+    const key = proposed.needs_confirmation[0].key;
+    drafts = [scene(proceed ? 'Pupils are assessed. The ambulance pulls away toward University.' : 'Pupils are assessed. The ambulance remains parked.', 6)];
+    const confirmed = { ...body, procs_resolved: true, proc_allow: proceed ? [key] : [], proc_deny: proceed ? [] : [key] };
+    const result = await turn(confirmed);
+    assert.match(result.reply, /Pupils are assessed/);
+    assert.equal(result.departing, proceed);
+    assert.equal(s.moving, proceed);
+    assert.equal(s.transportDest, proceed ? 'major' : null);
+    assert.equal(s.turns.length, 2);
+    assert.deepEqual(await turn(confirmed), result, 'a retry cannot execute a second departure');
+    assert.equal(s.turns.length, 2);
+    if (!proceed) assert.match(requests[0].at(-1).content, /crossed off the departure order/);
+    deleteSession(id);
+  }
+});
 
 test('a missing recovery/route tag cannot strand an acknowledged reroute in any difficulty', async () => {
   for (const difficulty of ['EASY', 'NORMAL', 'HARD', 'BLACK_CLOUD']) {
