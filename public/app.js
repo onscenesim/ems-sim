@@ -1566,8 +1566,6 @@ async function sendTurn(msg, opts = {}) {
       data = await apiOperation(path, body, operationId);
     }
 
-    // decompensating flag intentionally not shown to student — Claude fires it internally
-
     configureAirwayPatient(window.TransportPatient?.patientFor(data, {
       patients: notebookPatients,
       patient_focus: { id: focusedPatientId },
@@ -1648,6 +1646,7 @@ async function sendTurn(msg, opts = {}) {
     }
     applyPatientFocus(data.patient_focus, data.second_patient);
     applyVitals(data.vitals || null);
+    if (data.deterioration_started) flashDeterioration();
     ecgViewer.update(data.twelve_leads || [], {openNew:true});
     // Fire startup sound the first time the player asks for vitals,
     // or when CPR begins.
@@ -1727,6 +1726,15 @@ async function sendTurn(msg, opts = {}) {
 
   setLoading(false);
   return completed;
+}
+
+function flashDeterioration() {
+  document.getElementById('deterioration-flash')?.remove();
+  const flash = document.createElement('div');
+  flash.id = 'deterioration-flash';
+  flash.setAttribute('aria-hidden', 'true');
+  flash.addEventListener('animationend', () => flash.remove(), { once: true });
+  document.body.appendChild(flash);
 }
 
 // ── Confirm panel — every dice-rolling skill gets a ✓/✗ before the turn runs.
@@ -2281,6 +2289,7 @@ function createSupportPanel() {
 }
 
 function resetToStart(refresh = true) {
+  document.getElementById('deterioration-flash')?.remove();
   blackCloud?.reset();
   timedModeActive = false;
   turnTimer.hold();

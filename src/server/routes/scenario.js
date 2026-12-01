@@ -681,6 +681,8 @@ router.post('/:id/turn', async (req, res) => {
         preparedCare.rolls = preparedCare.rolls.map(roll => isShock(roll)
           ? resolveShock(roll, shock_sync[shockIndex++]) : roll);
       }
+      const deteriorationThreshold = session.seed.decompensation_clock;
+      const beforeDeterioration = deteriorationThreshold != null && session.sceneMinute < deteriorationThreshold;
       const result = await session.send(message.trim(), report_mode === true, skipMode, {
         ...overrides,
       }, { signal, ecgInk:ecg_ink, preparedCare, timedElapsedMs: turnRequest.timed_elapsed_ms });
@@ -710,6 +712,7 @@ router.post('/:id/turn', async (req, res) => {
         arrived:        result.arrived || false,
         closed:         result.closed,
         scene_minute:   session.sceneMinute,
+        deterioration_started: beforeDeterioration && session.sceneMinute >= deteriorationThreshold,
         decompensating: session.seed.decompensation_clock !== null &&
                         session.sceneMinute >= session.seed.decompensation_clock,
       };

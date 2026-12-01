@@ -60,6 +60,29 @@ input:is([type="text"], [type="password"], [type="number"], [type="search"], [ty
 textarea, [contenteditable="true"] { cursor: text; }
 input:disabled, textarea:disabled { cursor: not-allowed; }
 
+/* One brief screen tint when scene time crosses the deterioration threshold. */
+#deterioration-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+  background: #dc1428;
+  animation: deteriorationFlash 650ms ease-out forwards;
+}
+
+@keyframes deteriorationFlash {
+  from { opacity: .34; }
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #deterioration-flash { animation-name: deteriorationFlashReduced; }
+}
+@keyframes deteriorationFlashReduced {
+  from { opacity: .12; }
+  to { opacity: 0; }
+}
+
 /* ── Start screen ─────────────────────────────────────────────────────── */
 
 #start-screen {
