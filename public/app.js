@@ -565,11 +565,12 @@ function printRoll(roll) {
     return;
   }
   if (!roll || roll.no_roll) return;
-  const disSuffix = (roll.target ? ` [${roll.target}]` : '') + (roll.disadvantage ? ' (dis)' : '')
+  const triple = (roll.rolls || [roll]).some(r => r.both_rolls?.length === 3);
+  const disSuffix = (roll.target ? ` [${roll.target}]` : '') + (roll.disadvantage ? (triple ? ' (dis · lowest of 3)' : ' (dis)') : '')
     + (roll.shock_sync_missed ? ' (SYNC OFF · AUTOMATIC 1)' : '');
   function fmtRoll(r) {
-    if (r.both_rolls && r.both_rolls.length === 2) {
-      return `d20=${r.both_rolls[0]}↓${r.both_rolls[1]}=${r.roll} vs DC ${r.dc} → ${r.outcome}`;
+    if (r.both_rolls && r.both_rolls.length >= 2) {
+      return `d20=${r.both_rolls.join('↓')}=${r.roll} vs DC ${r.dc} → ${r.outcome}`;
     }
     return `d20=${r.roll} vs DC ${r.dc} → ${r.outcome}`;
   }
@@ -578,8 +579,8 @@ function printRoll(roll) {
     print(`[ROLL: ${roll.procedure_id}${disSuffix} — ${parts.join(' | ')}]`, 'roll');
   } else {
     const both = roll.both_rolls;
-    const rollStr = (both && both.length === 2)
-      ? `d20=${both[0]}↓${both[1]}=${roll.roll}`
+    const rollStr = (both && both.length >= 2)
+      ? `d20=${both.join('↓')}=${roll.roll}`
       : `d20=${roll.roll}`;
     print(`[ROLL: ${roll.procedure_id}${disSuffix} — ${rollStr} vs DC ${roll.dc} → ${roll.outcome}]`, 'roll');
   }
@@ -736,6 +737,66 @@ function updateDialogueColors(data, reset = false) {
 const optionsDialog = document.getElementById('options-dialog');
 document.getElementById('options-open').addEventListener('click', () => optionsDialog.showModal());
 document.getElementById('options-close').addEventListener('click', () => optionsDialog.close());
+
+// Timed mode is selected for new calls; the session decides whether it applies.
+const timedModeToggle = document.getElementById('timed-mode-toggle');
+timedModeToggle.checked = localStorage.getItem('ems_timed_mode') === 'on';
+timedModeToggle.addEventListener('change', () => {
+  localStorage.setItem('ems_timed_mode', timedModeToggle.checked ? 'on' : 'off');
+});
+const turnTimer = new EMSTimedMode.TurnTimer();
+const turnTimerPanel = document.getElementById('turn-timer');
+const turnTimerValue = document.getElementById('turn-timer-value');
+const turnTimerStatus = document.getElementById('turn-timer-status');
+const turnTimerPause = document.getElementById('turn-timer-pause');
+let timedModeActive = false;
+let timedTurnNumber = 0;
+let timerSavedState = '';
+
+function renderTurnTimer() {
+  turnTimerPanel.hidden = !timedModeActive;
+  if (!timedModeActive) return;
+  const elapsed = turnTimer.elapsed();
+  const seconds = Math.ceil((EMSTimedMode.TURN_MS - elapsed) / 1000);
+  const pressure = EMSTimedMode.penalty(elapsed);
+  turnTimerValue.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  turnTimerPanel.dataset.pressure = pressure.disadvantage ? 'expired' : pressure.dc ? 'warning' : 'normal';
+  const state = isClosed ? 'CALL COMPLETE' : turnTimer.held ? 'SENT' : turnTimer.paused ? 'PAUSED' : '';
+  const disadvantageLabel = localTranscript?.meta?.difficulty === 'BLACK_CLOUD' ? ' · LOWEST OF 3' : ' · DISADVANTAGE';
+  const status = `${state ? state + ' · ' : ''}+${pressure.dc} DC${pressure.disadvantage ? disadvantageLabel : ''}`;
+  if (turnTimerStatus.textContent !== status) turnTimerStatus.textContent = status;
+  turnTimerPause.textContent = turnTimer.paused ? '▶ RESUME' : 'Ⅱ PAUSE';
+  turnTimerPause.setAttribute('aria-label', turnTimer.paused ? 'Resume turn timer' : 'Pause turn timer');
+  turnTimerPause.setAttribute('aria-pressed', String(turnTimer.paused));
+  turnTimerPause.disabled = turnTimer.held || isClosed || pressure.disadvantage;
+  // Save at most once per displayed second, and immediately on pause/send.
+  const key = `${timedTurnNumber}:${seconds}:${state}:${turnTimer.paused}`;
+  if (key !== timerSavedState && sessionId) {
+    timerSavedState = key;
+    try { localStorage.setItem(`ems_turn_timer_${sessionId}`, JSON.stringify({ turn: timedTurnNumber, ...turnTimer.snapshot() })); } catch (_) {}
+  }
+}
+
+function configureTurnTimer(enabled, turn, restore = false) {
+  timedModeActive = enabled === true;
+  timedTurnNumber = turn;
+  turnTimer.reset();
+  timerSavedState = '';
+  if (timedModeActive && restore) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(`ems_turn_timer_${sessionId}`));
+      if (saved?.turn === turn) turnTimer.restore(saved);
+    } catch (_) {}
+  }
+  if (isClosed) turnTimer.hold();
+  renderTurnTimer();
+}
+turnTimerPause.addEventListener('click', () => {
+  if (!timedModeActive || turnTimer.held || isClosed) return;
+  turnTimer.togglePause();
+  renderTurnTimer();
+});
+setInterval(() => { if (timedModeActive) renderTurnTimer(); }, 250);
 
 let monitorAutoInterpret = localStorage.getItem('ems_monitor_auto_interpret') !== 'off';
 const monitorInterpretToggle = document.getElementById('monitor-interpret-toggle');
@@ -1263,7 +1324,7 @@ async function startScenario(replayOf = null) {
     const rosterCaptain = replayOf ? null : InstructorUI.rosterCaptain(captainSelect.value);
     const captain_name = captainSelect.value.startsWith('custom:') ? null : (captainSelect.value || null);
     const instructorRequest = replayOf ? {} : InstructorUI.request();
-    const data = await apiPost('/api/scenario/new', { ...instructorRequest, ...(rosterPartner ? { custom_partner: rosterPartner } : {}), ...(rosterCaptain ? { custom_captain: rosterCaptain } : {}), difficulty, provider_level, region_id, protocols: ProtocolMenu.selection(), unit_name, partner_name, captain_name, category, ...(replayOf ? { replay_of: replayOf } : {}) });
+    const data = await apiPost('/api/scenario/new', { ...instructorRequest, ...(rosterPartner ? { custom_partner: rosterPartner } : {}), ...(rosterCaptain ? { custom_captain: rosterCaptain } : {}), difficulty, provider_level, region_id, timed_mode: timedModeToggle.checked, protocols: ProtocolMenu.selection(), unit_name, partner_name, captain_name, category, ...(replayOf ? { replay_of: replayOf } : {}) });
 
     if (!replayOf) InstructorUI.started();
     if (currentPlayer?.stats) currentPlayer.stats.scenariosStarted += 1;
@@ -1354,6 +1415,7 @@ async function startScenario(replayOf = null) {
     applyPatientRecords(data.patients, localTranscript?.meta?.patient, patientDemoSource);
 
     setLoading(false);
+    configureTurnTimer(data.timed_mode, localTranscript.turns.length);
     focusActionInput();
     return true;
 
@@ -1436,13 +1498,16 @@ async function sendTurn(msg, opts = {}) {
   if (!sessionId || sendingTurn || document.getElementById('proc-confirm')) return;
   if (retryTurn) { msg = retryTurn.msg; opts = retryTurn.opts; }
   sendingTurn = true;
+  const timedElapsedMs = timedModeActive ? (opts.timedElapsedMs ?? turnTimer.elapsed()) : undefined;
+  if (timedModeActive) { turnTimer.hold(timedElapsedMs); renderTurnTimer(); }
+  let awaitingConfirmation = false;
   let completed = false;
   const operationId = opts.operationId || newOperationId();
   const skipMode = opts.skipMode || null;
   const isReport = opts.isReport !== undefined ? opts.isReport : (reportMode && !skipMode);
   const ecgInk=opts.ecgInk||window.EMSCosmetics?.ink()||'#283a57';
   const manualShock = opts.manualShock ?? (document.getElementById('manual-shock-toggle')?.checked !== false);
-  const retryOpts = { ...opts, ecgInk, isReport, operationId, manualShock, resend: true };
+  const retryOpts = { ...opts, ecgInk, isReport, operationId, manualShock, timedElapsedMs, resend: true };
 
   if (!opts.resend) {
     addHistory(msg);
@@ -1458,6 +1523,7 @@ async function sendTurn(msg, opts = {}) {
     const path = `/api/scenario/${sessionId}/turn`;
     const body = {
       message: msg,
+      ...(timedModeActive ? { timed_elapsed_ms: timedElapsedMs } : {}),
       ecg_ink:ecgInk,
       report_mode: isReport,
       skip_mode: skipMode,
@@ -1476,7 +1542,8 @@ async function sendTurn(msg, opts = {}) {
     if (data.needs_confirmation) {
       hideLoadingDots();
       setLoading(false);
-      showProcConfirm(msg, { skipMode, isReport, ecgInk }, data.needs_confirmation);
+      awaitingConfirmation = true;
+      showProcConfirm(msg, { skipMode, isReport, ecgInk, timedElapsedMs }, data.needs_confirmation);
       return;
     }
     if (data.needs_shock) {
@@ -1643,6 +1710,13 @@ async function sendTurn(msg, opts = {}) {
     }
   } finally {
     sendingTurn = false;
+    if (timedModeActive) {
+      if (completed) {
+        timedTurnNumber = localTranscript?.turns.length || timedTurnNumber + 1;
+        turnTimer.reset();
+      } else if (!awaitingConfirmation && !retryTurn && !isClosed) turnTimer.release();
+      renderTurnTimer();
+    }
   }
 
   setLoading(false);
@@ -2201,6 +2275,9 @@ function createSupportPanel() {
 }
 
 function resetToStart(refresh = true) {
+  timedModeActive = false;
+  turnTimer.hold();
+  renderTurnTimer();
   retryTurn       = null;
   sessionId       = null;
   isClosed        = false;
@@ -4066,6 +4143,7 @@ async function resumeFromSnapshot(snap) {
     setLoading(false);
     focusActionInput();
   }
+  configureTurnTimer(snap.timed_mode, snap.turns.length, true);
 }
 
 // ── Vitals monitor strip ─────────────────────────────────────────────────────

@@ -553,11 +553,10 @@ function rollD20() {
   return Math.floor(Math.random() * 20) + 1;
 }
 
-/** Roll twice, return the lower result (disadvantage). */
-function rollD20Disadvantage() {
-  const r1 = rollD20();
-  const r2 = rollD20();
-  return { result: Math.min(r1, r2), both: [r1, r2] };
+/** Roll twice, or three times when timed pressure stacks with Black Cloud. */
+function rollD20Disadvantage(count = 2) {
+  const both = Array.from({ length: count }, () => rollD20());
+  return { result: Math.min(...both), both };
 }
 
 /**
@@ -595,16 +594,21 @@ function rollProcedure(procedureOrId, contextFlags = {}, difficulty = 'NORMAL') 
                 : difficulty === 'HARD'        ? HARD_MODE_DC_PENALTY
                 : 0;
   // BLACK_CLOUD: every roll is at DISADVANTAGE — roll twice, take the lower.
-  const useDis = !proc.nat_one_only && difficulty === 'BLACK_CLOUD';
+  const timed = contextFlags.timed_penalty;
+  const timedDC = timed?.dc || 0;
+  const useDis = (!proc.nat_one_only && difficulty === 'BLACK_CLOUD') || timed?.disadvantage === true;
+  const disadvantageDice = difficulty === 'BLACK_CLOUD' && timed?.disadvantage ? 3 : 2;
+  // Timed mode intentionally adds pressure even to Easy and fixed-DC rolls.
+  const outcomeDifficulty = timedDC > 0 && difficulty === 'EASY' ? 'NORMAL' : difficulty;
 
   // Multi-DC procedures (cardioversion, defibrillation, pacing)
   if (Array.isArray(dc)) {
     const rolls = dc.map(d => {
-      const adj = d + penalty;
+      const adj = d + penalty + timedDC;
       let r, bothRolls;
-      if (useDis) { const d2 = rollD20Disadvantage(); r = d2.result; bothRolls = d2.both; }
+      if (useDis) { const d2 = rollD20Disadvantage(disadvantageDice); r = d2.result; bothRolls = d2.both; }
       else        { r = rollD20(); }
-      return { dc: adj, base_dc: d, roll: r, both_rolls: bothRolls || null, outcome: calcOutcome(r, adj, difficulty) };
+      return { dc: adj, base_dc: d, roll: r, both_rolls: bothRolls || null, outcome: calcOutcome(r, adj, outcomeDifficulty) };
     });
     const outcomes = rolls.map(r => r.outcome);
     const summary = outcomes.includes('COMPLICATION') ? 'COMPLICATION'
@@ -616,7 +620,8 @@ function rollProcedure(procedureOrId, contextFlags = {}, difficulty = 'NORMAL') 
       patient: proc.patient || 'primary',
       dc: rolls.map(r => r.dc),
       base_dc: rolls.map(r => r.base_dc),
-      penalty_applied: penalty,
+      penalty_applied: penalty + timedDC,
+      ...(timed ? { timed_penalty: timed } : {}),
       roll: rolls[0].roll,
       rolls,
       outcome: summary,
@@ -626,19 +631,20 @@ function rollProcedure(procedureOrId, contextFlags = {}, difficulty = 'NORMAL') 
     };
   }
 
-  const adjustedDC = dc + penalty;
+  const adjustedDC = dc + penalty + timedDC;
   let roll, bothRolls;
-  if (useDis) { const d2 = rollD20Disadvantage(); roll = d2.result; bothRolls = d2.both; }
+  if (useDis) { const d2 = rollD20Disadvantage(disadvantageDice); roll = d2.result; bothRolls = d2.both; }
   else        { roll = rollD20(); }
-  const outcome = proc.nat_one_only ? (roll === 1 ? 'COMPLICATION' : 'SUCCESS')
-    : calcOutcome(roll, adjustedDC, proc.fixed_dc ? 'NORMAL' : difficulty);
+  const outcome = proc.nat_one_only && !timedDC ? (roll === 1 ? 'COMPLICATION' : 'SUCCESS')
+    : calcOutcome(roll, adjustedDC, proc.fixed_dc ? 'NORMAL' : outcomeDifficulty);
 
   return {
     procedure_id: proc.id,
     patient: proc.patient || 'primary',
     dc: adjustedDC,
     base_dc: dc,
-    penalty_applied: penalty,
+    penalty_applied: penalty + timedDC,
+    ...(timed ? { timed_penalty: timed } : {}),
     both_rolls: bothRolls || null,
     disadvantage: useDis,
     roll,

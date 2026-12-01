@@ -1077,6 +1077,55 @@ body.light-mode .brief-options-note { color: #536159; }
   gap: 8px;
 }
 
+/* Timed turns share the terminal's beveled chrome and inset readout. */
+#turn-timer[hidden] { display: none; }
+#turn-timer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 5px 14px;
+  background: var(--chrome-mid);
+  color: #253b38;
+  border-top: 1px solid var(--hi);
+  font: 12px var(--font-mono);
+}
+.turn-timer-label { font: 11px var(--font-block); letter-spacing: .06em; }
+#turn-timer-value {
+  min-width: 4ch;
+  padding: 2px 8px;
+  border: 2px solid;
+  border-color: var(--lo) var(--hi) var(--hi) var(--lo);
+  background: #13211c;
+  color: #a7edb4;
+  font: bold 20px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+#turn-timer-pause {
+  padding: 5px 8px;
+  border: 2px solid;
+  border-color: var(--hi) var(--lo) var(--lo) var(--hi);
+  background: var(--chrome-bg);
+  color: #253b38;
+  font: 11px var(--font-block);
+  cursor: pointer;
+}
+#turn-timer-pause:disabled { opacity: .55; cursor: default; }
+#turn-timer-pause:focus-visible { outline: 2px solid #2879b9; outline-offset: 2px; }
+#turn-timer-pause:active, #turn-timer-pause[aria-pressed="true"] {
+  border-color: var(--lo) var(--hi) var(--hi) var(--lo);
+}
+#turn-timer-status { font-size: 11px; }
+#turn-timer[data-pressure="warning"] #turn-timer-value { color: #ffda79; }
+#turn-timer[data-pressure="expired"] #turn-timer-value { color: #ff9e98; }
+#turn-timer[data-pressure="expired"] #turn-timer-status { color: #842a25; font-weight: bold; }
+@media (max-width: 480px) {
+  #turn-timer { padding: 4px 6px; gap: 4px 6px; }
+  .turn-timer-label { font-size: 9px; }
+  #turn-timer-status { flex: 1; min-width: 9ch; font-size: 10px; }
+}
+
 .prompt {
   font-family: var(--font-mono);
   font-weight: bold;

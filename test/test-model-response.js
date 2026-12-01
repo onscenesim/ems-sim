@@ -17,7 +17,7 @@ const source=fs.readFileSync(require.resolve('../public/app.js'),'utf8');
 const sendSource=source.slice(source.indexOf('async function sendTurn(msg'),source.indexOf('// ── Confirm panel'));
 test('a filtered turn restores editable text and a rephrase gets a fresh operation',async()=>{
   const requests=[];
-  const c=vm.createContext({window:{},sessionId:'test',sendingTurn:false,retryTurn:null,reportMode:false,
+  const c=vm.createContext({window:{},sessionId:'test',timedModeActive:false,sendingTurn:false,retryTurn:null,reportMode:false,
     document:{getElementById:()=>null}, userInput:{value:''},newOperationId:()=>`op-${requests.length}`,
     addHistory(){},print(){},setLoading(){},showLoadingDots(){},hideLoadingDots(){},
     apiOperation:async(path,body,id)=>{requests.push({body,id});throw Object.assign(Error('Please rephrase'),{code:'model_content_filtered'});}});

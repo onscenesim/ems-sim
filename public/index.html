@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content">
   <title>EMS TERMINAL</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css?v=130">
+  <link rel="stylesheet" href="style.css?v=131">
   <link rel="stylesheet" href="monitor.css?v=9">
   <link rel="stylesheet" href="glovebox.css?v=2">
   <link rel="stylesheet" href="cosmetics.css?v=7">
@@ -616,6 +616,8 @@
         <span id="tutorial-save-status" role="status">Saved on this device. A short, guided practice call.</span>
         <label class="option-row"><input id="briefing-toggle" type="checkbox" checked> Show field briefing before each call</label>
         <span id="briefing-save-status" role="status">Saved on this device for guests.</span>
+        <label class="option-row"><input id="timed-mode-toggle" type="checkbox" aria-describedby="timed-mode-help"> Timed mode</label>
+        <p id="timed-mode-help" class="color-key">For new calls. Two minutes per turn; +1 DC every 30 seconds, up to +3. At 0:00, roll at disadvantage with +3 DC. Black Cloud takes the lowest of three dice at 0:00. Send stops the clock. Pause anytime. An assessment-only turn also resets the timer, but costs scene time.</p>
         <label class="option-row"><input id="instructor-toggle" type="checkbox"> Instructor mode</label>
         <label class="option-row"><input id="monitor-interpret-toggle" type="checkbox" checked> Monitor Auto Interprets 12 leads</label>
         <label class="option-row"><input id="manual-shock-toggle" type="checkbox" checked> Manual cardioversion and defibrillation</label>
@@ -3341,6 +3343,12 @@
         <span id="transport-detail"></span>
       </div>
     </div>
+    <div id="turn-timer" hidden aria-label="Timed mode">
+      <span class="turn-timer-label">TURN TIMER</span>
+      <span id="turn-timer-value" role="timer" aria-label="Time remaining">2:00</span>
+      <button id="turn-timer-pause" type="button" aria-label="Pause turn timer" aria-pressed="false">Ⅱ PAUSE</button>
+      <span id="turn-timer-status" role="status" aria-live="polite">+0 DC</span>
+    </div>
     <div id="input-row">
       <label class="prompt" for="user-input" aria-hidden="true">&gt;&nbsp;</label>
       <input
@@ -3486,7 +3494,8 @@
   </dialog>
   <script src="monitor.js?v=6"></script>
   <script src="airway-scenes.js?v=3"></script>
-  <script src="app.js?v=157"></script>
+  <script src="timed-mode.js?v=1"></script>
+  <script src="app.js?v=158"></script>
   <script src="tutorial.js?v=1"></script>
   <script src="cosmetics-catalog.js?v=4"></script>
   <script src="pen-kit.js?v=9"></script>

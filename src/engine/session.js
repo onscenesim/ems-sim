@@ -23,6 +23,7 @@ const { sendTurn, sendDebrief } = sceneAPI;
 const inferHemorrhageActions = Object.hasOwn(sceneAPI,'inferHemorrhageActions') ? sceneAPI.inferHemorrhageActions : null;
 const { operationError } = require('./operations');
 const { REQUEST_TIMEOUT_MS } = require('./modelRequest');
+const { penalty: timedPenalty } = require('../../public/timed-mode');
 const { parseDebriefResponse } = require('./prompts/debrief');
 const { logRun, updateRunDebrief } = require('../server/adminLogger');
 const { applyAccessAnimationRoutes } = require('./medication-route');
@@ -624,12 +625,12 @@ class Session {
     return ongoingCareFor(this.turns, text, this.patientFocus?.id, this.patientRecords);
   }
 
-  async prepareShockTurn(userText, overrides, signal) {
+  async prepareShockTurn(userText, overrides, signal, timedElapsedMs) {
     userText = splitCareCheckpoint(userText).now;
     if (this.closed || isDebriefTrigger(userText)) return null;
     // Stage the whole set on a draft. Wound attempts mutate their own ledger.
     const draft = Object.assign(Object.create(Object.getPrototypeOf(this)), structuredClone(this));
-    return draft._prepareCare(userText, false, null, overrides, { signal });
+    return draft._prepareCare(userText, false, null, overrides, { signal, timedElapsedMs });
   }
 
   async _prepareCare(userText, reportMode, skipMode, procOverrides, options) {
@@ -641,6 +642,9 @@ class Session {
     const transportParked = !this.arrivedAtHospital && (
       (this.transportPosition && !this.moving)
       || (this.moving && this.crewStatus?.partner === 'on_scene' && !this.crewStatus.driver));
+    if (this.seed.timed_mode === true) {
+      rollContext.timed_penalty = timedPenalty(options.timedElapsedMs);
+    }
     rollContext.canthotomy_moving = this.moving && !this.arrivedAtHospital && !transportParked;
     rollContext.managed_hemorrhage = this.wounds.length > 0;
     const woundPlan = !reportMode && !skipMode && rollContext.managed_hemorrhage

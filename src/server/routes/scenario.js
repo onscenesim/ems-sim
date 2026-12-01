@@ -392,6 +392,7 @@ router.get('/resume', (req, res) => {
   return res.json({
     session: {
       session_id:   sid,
+      timed_mode: snapshot.seed.timed_mode === true,
       savedAt:      snapshot.savedAt     || null,
       meta:         { ...snapshot.meta, instructor_mode: !!snapshot.seed.instructor_mode, hide_debrief: !!snapshot.seed.hide_debrief },
       debriefText: snapshot.debriefText ? reviewText(snapshot) : null,
@@ -474,7 +475,7 @@ router.post('/new', async (req, res) => {
     const existingOwner = getCookie(req, OWNER_COOKIE_NAME);
     const ownerId = existingOwner && /^[a-zA-Z0-9_-]{16,80}$/.test(existingOwner)
       ? existingOwner : randomUUID();
-    const { id, seed } = createSession({ difficulty, provider_level, region_id, protocols, unit_name: cleanUnitName, partner_name: partner_name || null, captain_name: captain_name || null, category: category || null, instructor, custom_partner: rosterPartner, custom_captain: rosterCaptain, replay_seed: replay?.initialSeed || null }, userId, tier);
+    const { id, seed } = createSession({ difficulty, provider_level, region_id, protocols, unit_name: cleanUnitName, partner_name: partner_name || null, captain_name: captain_name || null, category: category || null, instructor, custom_partner: rosterPartner, custom_captain: rosterCaptain, replay_seed: replay?.initialSeed || null, timed_mode: req.body.timed_mode === true }, userId, tier);
     createdId = id;
     const session = getSession(id);
     session.ownerId = ownerId;
@@ -520,6 +521,7 @@ router.post('/new', async (req, res) => {
 
     return res.json({
       session_id:          id,
+      timed_mode: seed.timed_mode === true,
       instructor_mode: !!seed.instructor_mode, hide_debrief: !!seed.hide_debrief,
       scenario_id:         seed.scenario_id,
       case_id: seed.case_id,
@@ -573,7 +575,7 @@ router.post('/:id/turn', async (req, res) => {
   const session = ownedSession(req, res);
   if (!session) return;
 
-  const { message, report_mode, skip_mode, proc_allow, proc_deny, procs_resolved, operation_id, ecg_ink, shock_interactive, shock_sync } = req.body;
+  const { message, report_mode, skip_mode, proc_allow, proc_deny, procs_resolved, operation_id, ecg_ink, shock_interactive, shock_sync, timed_elapsed_ms } = req.body;
   if (!validOperationId(operation_id)) return res.status(400).json({ error: 'invalid_operation_id', message: 'A unique operation_id is required.' });
   if (!message || typeof message !== 'string' || !message.trim() || message.length > 8000) {
     return res.status(400).json({ error: 'invalid_input', message: '`message` must contain 1–8000 characters.' });
@@ -632,6 +634,7 @@ router.post('/:id/turn', async (req, res) => {
   try {
     const queue = operationsFor(session);
     const turnRequest = {
+      ...(session.seed.timed_mode === true ? { timed_elapsed_ms: Number.isFinite(timed_elapsed_ms) ? Math.max(0, Math.min(120000, timed_elapsed_ms)) : 0 } : {}),
       message: message.trim(), report_mode: report_mode === true, skipMode,
       proc_allow: proc_allow || [], proc_deny: proc_deny || [], ecg_ink,
     };
@@ -647,7 +650,7 @@ router.post('/:id/turn', async (req, res) => {
           SHOCK_PROC_IDS.has(e.proc.id) && !e.precharge && !overrides.deny.includes(e.key)
           && (!e.uncertain || overrides.allow.includes(e.key)))) {
       const prepared = await queue.run(shockKey, prepareFingerprint, async signal => {
-        const care = await session.prepareShockTurn(turnRequest.message, overrides, signal);
+        const care = await session.prepareShockTurn(turnRequest.message, overrides, signal, turnRequest.timed_elapsed_ms);
         signal.throwIfAborted();
         if (!care?.rolls.some(isShock)) return null;
         return { care, turnCount: session.turns.length,
@@ -678,7 +681,7 @@ router.post('/:id/turn', async (req, res) => {
       }
       const result = await session.send(message.trim(), report_mode === true, skipMode, {
         ...overrides,
-      }, { signal, ecgInk:ecg_ink, preparedCare });
+      }, { signal, ecgInk:ecg_ink, preparedCare, timedElapsedMs: turnRequest.timed_elapsed_ms });
 
       return {
         operation_id,

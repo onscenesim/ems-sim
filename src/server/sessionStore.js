@@ -116,7 +116,7 @@ function updateHistory(userId, seed) {
  * Roll a new scenario, wrap it in a Session, and persist it.
  * Returns { id, seed }.
  */
-function createSession({ difficulty = 'NORMAL', provider_level = 'ALS', region_id = 'SUBURBAN', protocols = undefined, unit_name = 'Medic 1', partner_name = null, captain_name = null, category = null, instructor = null, custom_partner = null, custom_captain = null, replay_seed = null } = {}, userId = 'anon', tier = 'free') {
+function createSession({ difficulty = 'NORMAL', provider_level = 'ALS', region_id = 'SUBURBAN', protocols = undefined, unit_name = 'Medic 1', partner_name = null, captain_name = null, category = null, instructor = null, custom_partner = null, custom_captain = null, replay_seed = null, timed_mode = false } = {}, userId = 'anon', tier = 'free') {
   const history = getOrInitHistory(userId);
 
   const seed = replay_seed ? { ...structuredClone(replay_seed), scenario_id: uuidv4(), user_id: userId, timestamp_start: new Date().toISOString(), events: [] } : rollScenario({
@@ -146,6 +146,9 @@ function createSession({ difficulty = 'NORMAL', provider_level = 'ALS', region_i
       role: provider_level === 'BLS' ? 'captain_BLS' : 'captain', custom: true };
     seed.crew_captain = custom_captain.name;
   }
+
+  if (timed_mode === true) seed.timed_mode = true;
+  else delete seed.timed_mode;
 
   // Record this scenario in the user's history so future rolls avoid repeats
   updateHistory(userId, seed);
