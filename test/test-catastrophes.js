@@ -271,3 +271,30 @@ test('an explicitly requested forty-minute monitoring interval can finish the ER
   assert.equal(r.arrived, true);
   assert.equal(r.closed, false);
 });
+
+test('the turn API reveals a disaster only after it fires and safely reuses the signal on retries and resume', async () => {
+  const router = require('../src/server/routes/scenario');
+  const id = randomUUID(), ownerId = 'skull-preview-test-owner';
+  const initial = scene('road_blocked');
+  Object.assign(initial, { moving: true, hasLoaded: true, transportDest: 'nearest', departSceneMinute: 3 });
+  const snapshot = { ...structuredClone(initial), id, ownerId };
+  require('../src/server/persistence').save(snapshot);
+  const s = restoreSession(snapshot);
+  const handler = router.stack.find(entry => entry.route?.path === '/:id/turn').route.stack[0].handle;
+  const req = { params: { id }, headers: { cookie: `ems_owner=${ownerId}` },
+    body: { message: 'Continue monitoring and supportive care.', operation_id: randomUUID() } };
+  let payload;
+  const res = { status() { return this; }, json(value) { payload = value; return this; } };
+  assert.equal(s.incident, null);
+  reply('The road is completely blocked. The ambulance stops; patient care continues.');
+  await handler(req, res);
+  assert.deepEqual(payload.catastrophe, { id: 'road_blocked', resolved: false });
+  const committed = structuredClone(payload), count = s.turns.length;
+  await handler(req, res);
+  assert.deepEqual(payload, committed);
+  assert.equal(s.turns.length, count);
+  const resume = router.stack.find(entry => entry.route?.path === '/resume').route.stack[0].handle;
+  resume({ headers: { cookie: `ems_sid=${id}; ems_owner=${ownerId}` } }, { ...res, setHeader() {} });
+  assert.deepEqual(payload.session.catastrophe, committed.catastrophe);
+  deleteSession(id);
+});

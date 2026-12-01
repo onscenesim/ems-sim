@@ -63,6 +63,7 @@ const SOUNDS = {
   sfx_loading_bls:  '/sounds/BLSStretcher.m4a',
   sfx_depart:       '/sounds/AmbulanceDeparting.m4a',
   sfx_arrival:      '/sounds/EDArrival.wav',
+  black_cloud_laugh: '/sounds/BlackCloudDigital.wav',
 };
 const INCIDENT_ASSIGNED_SOUNDS = new Set(Object.keys(SOUNDS).filter(name => name === 'dispatch' || name.startsWith('dispatch_')));
 function canPlaySound(name) {
@@ -436,6 +437,9 @@ let lightMode         = localStorage.getItem('ems_theme') === 'light';
 let reportMode        = false;  // true = next send is a report, skips dice
 let localTranscript = null;   // built client-side so export never hits the server
 let scenarioStartTime = null; // Date.now() when the current scenario started
+const blackCloud = window.BlackCloud?.create({ playSound, stopSound,
+  preload: name => { if (canPlaySound(name)) loadSoundBuffer(name).catch(() => {}); },
+});
 let currentPlayer = null;
 
 // No player name, email, scenario ID, or clinical text is sent to analytics.
@@ -1574,6 +1578,8 @@ async function sendTurn(msg, opts = {}) {
     for (const r of playbackRolls) printRoll(r);
     printHr();
 
+    if (data.catastrophe) await blackCloud?.reveal(sessionId, data.catastrophe);
+
     // Contextual animations — server signals exactly when these events occur
     if (!hasPlayedLoading && data.loading) {
       hasPlayedLoading = true;
@@ -2275,6 +2281,7 @@ function createSupportPanel() {
 }
 
 function resetToStart(refresh = true) {
+  blackCloud?.reset();
   timedModeActive = false;
   turnTimer.hold();
   renderTurnTimer();
@@ -4055,6 +4062,7 @@ async function resumeFromSnapshot(snap) {
   notebookPatients = [];
   notebookPatientId = null;
   sessionId       = snap.session_id;
+  blackCloud?.restore(sessionId, snap.catastrophe);
   monitorView.restore(snap.turns);
   if (snap.closed && snap.progressScope === 'guest') recordGuestProgress(sessionId, { completed: true, completionXP: snap.completionXP || 0, category: snap.meta?.category });
   isClosed        = snap.closed || false;

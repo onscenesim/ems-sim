@@ -27,6 +27,14 @@ const CATASTROPHES = Object.freeze([
     consequence: 'The responding captain crashes the backup vehicle on final approach to the scene. The vehicle and captain are unavailable for this call; do not mark them on scene or let them assist or drive. Narrate the crash at arrival, not at dispatch. Request a different resource; do not automatically add severe injuries.' },
 ]);
 
+// Send only an already-triggered disaster, never the hidden seeded event or
+// crew diagnosis. Ordinary ER diversion is not a catastrophic incident.
+function revealedCatastrophe(session) {
+  const incident = session.incident;
+  if (!incident || !CATASTROPHES.some(event => event.id === incident.id)) return null;
+  return { id: incident.id, resolved: !!incident.resolved };
+}
+
 function crewMedicalProfile(seed, role) {
   const member = seed['custom_' + role] || CREW.find(c => c.name === seed['crew_' + role]);
   if (member?.medical_predisposition) return { name: member.name, condition: member.medical_predisposition };
@@ -220,5 +228,5 @@ function enforceIncidentState(session) {
   }
 }
 
-module.exports = { CATASTROPHE_RATES, CATASTROPHES, crewMedicalProfile, rollCatastrophe, complicationContract, diversionReroute,
+module.exports = { CATASTROPHE_RATES, CATASTROPHES, revealedCatastrophe, crewMedicalProfile, rollCatastrophe, complicationContract, diversionReroute,
   prepareIncident, reconcileIncident, enforceIncidentState };

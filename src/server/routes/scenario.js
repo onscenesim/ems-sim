@@ -23,6 +23,7 @@ const { SHOCK_PROC_IDS, resolveShock } = require('../../engine/shock');
 const { hasCardiacMonitor, unavailableProcedure } = require('../../engine/equipment');
 const { LOAD_REQUEST_RE, LOAD_QUESTION_RE } = require('../../engine/session');
 const { typedTransportSkip, departureConfirmation } = require('../../engine/transport');
+const { revealedCatastrophe } = require('../../engine/catastrophes');
 
 const { operationsFor, operationError } = require('../../engine/operations');
 const { currentPlayer } = require('./auth');
@@ -410,6 +411,7 @@ router.get('/resume', (req, res) => {
       progressScope: snapshot.playerId ? 'player' : 'guest',
       debriefed:    snapshot.debriefed   || false,
       hasLoaded:    snapshot.hasLoaded   || false,
+      catastrophe:  revealedCatastrophe(getSession(sid)),
       moving:       snapshot.moving      || false,
       arrivedAtHospital: snapshot.arrivedAtHospital || false,
       multi_patient:  snapshot.meta ? (snapshot.meta.multi_patient || false) : false,
@@ -687,6 +689,7 @@ router.post('/:id/turn', async (req, res) => {
         operation_id,
         reply:          result.reply,
         loading:        result.loading  || false,
+        catastrophe:    revealedCatastrophe(session),
         departing:          result.enRoute         || false,
         moving:         session.moving,
         hasLoaded:      session.hasLoaded,
