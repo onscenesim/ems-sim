@@ -292,19 +292,21 @@ test('arrived backup joins normal and skipped transport despite stale or missing
         const session = new Session(seed);
         session.backupStatus = { status: 'on_scene', eta: 0 };
         session.crewStatus = { partner: 'on_scene', captain: 'on_scene', driver: null };
-        response = `The ambulance heads to the hospital with the captain assisting in back.\n${crewTag}\n${skip ? '' : '[EN_ROUTE:nearest]'}\n[TIME: 4:00]`;
+        response = (skip ? 'The ambulance reaches the hospital with the captain assisting in back.'
+          : 'The ambulance heads to the hospital with the captain assisting in back.')
+          + '\n' + crewTag + (skip ? '' : '\n[EN_ROUTE:nearest]') + '\n[TIME: 4:00]';
         const result = await session.send('Depart for the nearest hospital.', false, skip);
-        assert.equal(result.crewStatus.captain, 'in_back');
+        assert.equal(result.crewStatus.captain, skip ? 'on_scene' : 'in_back');
         assert.equal(session.hasLoaded, true);
-        assert.equal(session.moving, true);
-        assert.match(session.messages.at(-1).content, /captain=in_back/);
+        assert.equal(session.moving, !skip);
+        assert.match(session.messages.at(-1).content, skip ? /captain=on_scene/ : /captain=in_back/);
         const instruction = request.contents.at(-1).parts[0].text;
         assert.ok(instruction.includes(BACKUP_TRANSPORT_POLICY));
         if (skip) assert.match(instruction, /Emit exactly \[CREW_STATUS: partner=driving captain=in_back\]/);
 
         response = 'The captain continues assisting.\n[CREW_STATUS: partner=driving captain=not_on_scene]\n[TIME: 5:00]';
-        const next = await session.send('Continue monitoring.');
-        assert.equal(next.crewStatus.captain, 'in_back', 'backup remains available on subsequent turns');
+        const next = await session.send('Check pupils.');
+        assert.equal(next.crewStatus.captain, skip ? 'on_scene' : 'in_back', 'backup remains available on subsequent turns');
       }
     }
   } finally { response = 'Test response.'; }
@@ -325,8 +327,8 @@ test('loading keeps arrived backup on scene and honors separate transport driver
       if (driver === 'anonymous') session.crewStatus.driver = 'anonymous';
       response = `The ambulance reaches the ED bay.\n[CREW_STATUS: partner=${driver ? 'in_back' : 'driving'} captain=on_scene${driver === 'anonymous' ? ' driver=anonymous' : ''}]\n[TIME: 20:00]`;
       const result = await session.send('Transport to hospital.', false, 'to_hospital');
-      assert.equal(result.crewStatus.captain, 'in_back');
-      assert.equal(result.crewStatus.partner, driver ? 'in_back' : 'driving');
+      assert.equal(result.crewStatus.captain, 'on_scene');
+      assert.equal(result.crewStatus.partner, driver ? 'in_back' : 'on_scene');
       assert.equal(result.crewStatus.driver, driver === 'anonymous' ? 'anonymous' : null);
     }
   } finally { response = 'Test response.'; }

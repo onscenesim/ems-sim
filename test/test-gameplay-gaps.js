@@ -460,7 +460,7 @@ test('quiet monitoring covers the remaining drive without requiring repeated hal
     assert.equal(s.sceneMinute, 30.75, order);
     assert.equal(s.transportStatus().phase, 'arrived', order);
     assert.equal(s.transportStatus().eta_seconds, null);
-    assert.match(result.reply, /arrives at the receiving hospital/);
+    assert.match(result.reply, /arrives at University Medical Center/);
     assert.equal(result.closed, false);
     assert.equal(s.transportDest, 'major');
     assert.equal(s.turns.at(-1).skip, false);
@@ -495,8 +495,8 @@ test('physical arrival with a short model footer synchronizes the remaining ETA,
   Object.assign(s.seed, { weather_id: 'clear', complication_type: 'none', routine_er_divert: false });
   response = 'The rig departs. [EN_ROUTE:major] [CREW_STATUS: partner=driving captain=not_on_scene] [TIME: 5:45]';
   await s.send('Go to University Medical Center.');
-  response = 'The NIBP cuff cycles. [TIME: 21:30]';
-  await s.send('Cycle NIBP');
+  response = 'The crew monitors during the ordered interval. [TIME: 21:30]';
+  await s.send('Observe for 945 seconds.');
   assert.equal(s.transportStatus().eta_seconds, 555);
   // This is the contradictory arrival from the supplied debug call: 1 minute
   // in its TIME footer, while over 9 minutes remain on the modeled route.

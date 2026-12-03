@@ -204,6 +204,7 @@ function restoreSession(snapshot) {
   session.moving      = snapshot.moving      || false;
   session.incident = snapshot.incident || null;
   session.arrivedAtHospital = snapshot.arrivedAtHospital || false;
+  if (session.arrivedAtHospital) session.moving = false;
   session.backupStatus        = snapshot.backupStatus        || null;
   session.backupArrivalMinute = snapshot.backupArrivalMinute ?? null;
   session.crewStatus          = snapshot.crewStatus          || null;

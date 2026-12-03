@@ -1597,13 +1597,12 @@ async function sendTurn(msg, opts = {}) {
       await animateDepart();
     }
     // A terminal skip and ordinary driving both use the server's hospital phase.
-    applyAuthoritativeTransportState(data, skipMode);
+    applyAuthoritativeTransportState(data);
     renderTransportStatus(data.transport);
     const bay = hospitalBay(data.transport);
-    if (bay && bay !== shownHospitalBay) {
-      shownHospitalBay = bay;
-      await animateArrival(data.transport.phase);
-    }
+    const newBay = bay && bay !== shownHospitalBay;
+    shownHospitalBay = bay;
+    if (newBay) await animateArrival(data.transport.phase);
     // Relabel the skip button to match the new transport phase.
     updateSkipBtn();
 
@@ -2151,9 +2150,8 @@ function showDebriefCTA() {
 // Loading and departure animations may have already played before a crash or
 // obstruction. The server's current state also governs subsequent sounds and
 // phase; a requested skip must never override a rejected arrival.
-function applyAuthoritativeTransportState(data, skipMode = null) {
+function applyAuthoritativeTransportState(data) {
   if (typeof data.arrived === 'boolean') arrivedAtHospital = data.arrived;
-  else if (skipMode === 'to_arrival') arrivedAtHospital = true;
   if (typeof data.moving === 'boolean') {
     hasPlayedDepart = data.moving;
     window._isMoving = data.moving;

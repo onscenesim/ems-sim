@@ -19,7 +19,7 @@ require.cache[require.resolve('../src/engine/api')] = { exports: {
 require.cache[require.resolve('../src/server/adminLogger')] = { exports: { logRun() {}, updateRunDebrief() {} } };
 const { Session } = require('../src/engine/session');
 const { rollScenario } = require('../src/engine/roller');
-const { roadNetwork, origin, drive, travelSeconds, orderedDestination } = require('../src/engine/transport');
+const { roadNetwork, origin, drive, travelSeconds, orderedDestination, hospitalArrival } = require('../src/engine/transport');
 const { restoreSession, deleteSession } = require('../src/server/sessionStore');
 const router = require('../src/server/routes/scenario');
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
@@ -59,6 +59,148 @@ function loadedScene(difficulty = 'NORMAL') {
   drafts = []; requests = [];
   return s;
 }
+
+test('hospital arrival requires arrival language or an actual hospital location', () => {
+  const seed = loadedScene().seed;
+  seed.unit_name = 'Medic 96';
+  for (const text of [
+    'Destiny: "We\'re on the interstate, about twenty-three minutes out from University Medical Center! How\'s he doing back there?"',
+    'We are transporting to University Medical Center.',
+    'We’re approaching the hospital.',
+    'We’re at the highway exit for University Medical Center.',
+    'We\'re here on the interstate, twenty-three minutes from University Medical Center.',
+    'We are twenty-three minutes from the hospital.',
+    'We will arrive at University Medical Center in twenty-three minutes.',
+    'We have not arrived at University Medical Center.',
+    'The ambulance reaches the University Medical Center exit.',
+    'You reach for the airway bag as Destiny radios University Medical Center.',
+    'The crew moved the patient up the cot on the way to University Medical Center.',
+    'The ambulance stops at a red light on the way to University Medical Center.',
+    'A second ambulance reaches University Medical Center.',
+    'Medic 55 arrives at University Medical Center.',
+    'Receiving nurse: "We are at University Medical Center."',
+    'The rig reaches University Medical Center in fifteen minutes.',
+  ]) assert.equal(hospitalArrival(seed, text), false, text);
+  for (const text of [
+    'The ambulance reaches University Medical Center.',
+    'Medic 96 makes the final turn into the emergency department ambulance bay at University Medical Center, coming to a halt.',
+    'We have arrived at University Medical Center.',
+    'We\'re here at University Medical Center.',
+    'We are at University Medical Center.',
+    'We’re now at the hospital.',
+    'The patient is wheeled into the emergency department.',
+  ]) assert.equal(hospitalArrival(seed, text), true, text);
+});
+
+test('routine care and radio reports cannot use narration, footers, or vitals to jump transport', async () => {
+  for (const [order, report, bad] of [
+    ['Cycle NIBP', false, scene('The ambulance reaches University Medical Center.', 5.5, '', 'on_scene')],
+    ['Cycle NIBP', false, scene('The cuff cycles.', 60, '', 'driving')],
+    ['Cycle NIBP', false, 'The cuff cycles.\n[VITALS: BP=95/70@T+65:00]'],
+    ['Call the hospital with an update.', true, scene('The hospital acknowledges the report.', 60, '', 'driving')],
+  ]) {
+    const s = session('BLACK_CLOUD', false);
+    // A call-ahead legitimately reveals diversion, so leave it seeded only for the other cases.
+    if (report) s.seed.complication_type = 'none';
+    const before = s.transportStatus();
+    drafts = [bad, scene('Care continues in the back.', 5.5, '', 'driving')];
+    const result = await s.send(order, report, report ? 'to_arrival' : null);
+    assert.equal(requests.length, 2, order);
+    assert.equal(result.arrived, false, order);
+    assert.equal(s.sceneMinute, 5.5);
+    assert.equal(s.incident, null);
+    assert.equal(s.transportStatus().eta_seconds, before.eta_seconds - 30);
+    assert.doesNotMatch(s.messages.at(-1).content, /65:00|60:00|reaches/);
+  }
+});
+
+test('persistent contradictions roll back the complete turn, including arrival incidents', async () => {
+  const s = session('BLACK_CLOUD', false);
+  const bad = scene('The ambulance reaches University Medical Center.', 60);
+  const before = structuredClone(s);
+  drafts = [bad, bad];
+  await assert.rejects(s.send('Cycle NIBP'), /No changes were saved/);
+  assert.deepEqual(structuredClone(s), before);
+  await assert.rejects(s.send('Transfer care.', true), /after arrival/);
+  assert.equal(requests.length, 2);
+});
+
+test('an ordinary turn can arrive only after the remaining travel elapses', async () => {
+  const s = session('NORMAL', false);
+  Object.assign(s.seed, { weather_id: 'clear', complication_type: 'none' });
+  s.transportPosition = drive(roadNetwork(s.seed), origin(), 'major', 24.5);
+  drafts = [
+    scene('The patient remains stable. The ambulance reaches Lakeview Community Hospital.', 5.5, '', 'on_scene'),
+    scene('The requested cuff cycle finishes.', 5.5, '', 'driving'),
+  ];
+  const result = await s.send('Cycle NIBP');
+  assert.equal(s.sceneMinute, 5.5);
+  assert.equal(s.transportStatus().phase, 'arrived');
+  assert.equal(s.moving, false);
+  assert.equal(result.crewStatus.partner, 'on_scene');
+  assert.match(result.reply, /arrives at University Medical Center/);
+  assert.match(s.messages.at(-1).content, /arrives at University Medical Center/);
+  assert.doesNotMatch(result.reply, /Lakeview/);
+});
+
+test('an explicit skip repairs a stale ETA and announces arrival even if the narrator omits it', async () => {
+  const s = session('NORMAL', false);
+  s.seed.complication_type = 'none';
+  drafts = [scene('The ambulance reaches University Medical Center. The rig is still en route, eight minutes away.', 5.5),
+    scene('Monitoring and existing care continue through the drive.', 5.5, '', 'driving')];
+  const result = await s.send('Skip to arrival.');
+  assert.equal(requests.length, 2);
+  assert.equal(result.arrived, true);
+  assert.equal(s.moving, false);
+  assert.equal(result.closed, false);
+  assert.match(result.reply, /arrives at University Medical Center.*ready for your handoff/);
+  assert.match(s.turns.at(-1).assistant, /arrives at University Medical Center/);
+});
+
+test('an observed transport event takes precedence over an arrival claim', async () => {
+  const s = session('BLACK_CLOUD', false);
+  drafts = [
+    scene('The patient becomes unresponsive. The ambulance reaches University Medical Center.', 7, '[TRANSPORT_EVENT]'),
+    scene('The patient becomes unresponsive. The crew awaits your next order.', 7, '[TRANSPORT_EVENT]', 'driving'),
+  ];
+  const result = await s.send('Continue monitoring.');
+  assert.equal(requests.length, 2);
+  assert.equal(result.arrived, false);
+  assert.equal(s.sceneMinute, 7);
+  assert.equal(s.incident, null);
+  assert.equal(s.transportStatus().phase, 'en_route');
+  assert.doesNotMatch(result.reply, /reaches|TRANSPORT_EVENT/);
+});
+
+test('an interstate ETA during established airway care cannot skip the remaining transport', async () => {
+  const s = session('NORMAL', false);
+  Object.assign(s.seed, { weather_id: 'clear', complication_type: 'none', routine_er_divert: false });
+  s.sceneMinute = 9.25;
+  s.departSceneMinute = 8.25;
+  s.transportPosition = drive(roadNetwork(s.seed), origin(), 'major', 1);
+  s.turns.push({ user: 'Place an igel airway.', assistant: 'The i-gel is seated.', sceneMinute: 9.25,
+    patientFocus: { id: 'patient_1' }, careEvents: [{ procedure_id: 'supraglottic_airway', patient: 'patient_1', active: true }] });
+  drafts = [scene('The i-gel remains seated. Destiny: "We\'re on the interstate, about twenty-three minutes out from University Medical Center! How\'s he doing back there?"', 9 + 50 / 60, '', 'driving')];
+  const result = await s.send('Igel airway');
+  assert.equal(result.rolls[0].continued, true);
+  assert.equal(result.arrived, false);
+  assert.equal(s.sceneMinute, 9 + 50 / 60);
+  assert.equal(s.transportStatus().phase, 'en_route');
+  assert.equal(s.transportStatus().eta_seconds, 1405);
+  assert.equal(s.turns.at(-1).skip, false);
+  assert.match(s.messages.at(-1).content, /\[TIME: 9:50\]/);
+  assert.doesNotMatch(result.reply, /arrives at the receiving hospital/);
+  const id = randomUUID();
+  const restored = restoreSession({ ...structuredClone(s), id });
+  assert.deepEqual(restored.transportStatus(), s.transportStatus());
+  deleteSession(id);
+  drafts = [scene('The ambulance reaches University Medical Center. The receiving team awaits your report.', 33.25, '', 'on_scene')];
+  const arrival = await s.send('Continue monitoring until arrival.');
+  assert.equal(arrival.arrived, true);
+  assert.equal(s.sceneMinute, 33.25);
+  assert.equal(s.transportStatus().phase, 'arrived');
+  assert.equal(arrival.closed, false);
+});
 
 test('the exact bundled University departure executes without another go-ahead in every mode', async () => {
   for (const difficulty of ['EASY', 'NORMAL', 'HARD', 'BLACK_CLOUD']) {

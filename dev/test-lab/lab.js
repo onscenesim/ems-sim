@@ -129,7 +129,8 @@ async function initialize() {
   catch(error){status('Lab failed to initialize: '+error.message);}
 }
 window.addEventListener('lab-ready',initialize);
-$('runtime').addEventListener('load',()=>{initialize();if(!api)status('The production preview could not initialize. Check the browser console and reload the lab.');});
+$('svg-compat').onclick=async()=>{await $('runtime').contentWindow.SvgPathCompat.enable();$('svg-compat').disabled=true;render();status('Safari SVG path fallback active · production animation clocks retained');};
+$('runtime').addEventListener('load',async()=>{await $('runtime').contentWindow.SvgPathCompat?.ready;initialize();if(!api)status('The production preview could not initialize. Check the browser console and reload the lab.');});
 initialize();
 window.addEventListener('pagehide',stop);
 

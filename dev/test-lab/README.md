@@ -13,6 +13,8 @@ frame uses in-memory preferences; the lab does not equip cosmetics or change pla
   parked/transport for sound variants, and adult male/female, child or baby for patient loading.
   Airway and resuscitation scenes have adult male/female, child male/female, and one shared baby profile.
   Baby LUCAS uses the child artwork. Infant CPR uses encircling thumbs; infant BVM uses the neonatal bag.
+  Use Safari path fallback forces the compatibility renderer for SVG path shapes,
+  so insertion, seating, replay and patient variants can be checked on any browser.
   Action pose holds peak BVM ventilation, LUCAS/CPR compression, or the midpoint of other scenes.
   Still poses are silent. Stop cancels pending scene timers and audio.
 - Character cards: every crew member and both custom portrait examples, rendered by the game.

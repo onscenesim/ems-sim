@@ -5,9 +5,9 @@ const { DESTINATION_DIALOGUE_POLICY, BACKUP_TRANSPORT_POLICY, captainPresent } =
 const { prepareIncident, reconcileIncident, enforceIncidentState, diversionReroute } = require('./catastrophes');
 const { reviewText } = require('./instructor');
 const { roadNetwork, origin, drive, travelSeconds, legacyEta, orderedDestination, typedTransportSkip,
-  monitoringTransport, hospitalArrival, significantTransportChange, transportStatus,
+  monitoringTransport, hospitalArrival, hospitalArrivals, significantTransportChange, transportStatus,
   correctedDestination, destinationDepartureOrdered, departureConfirmation, transportContext } = require('./transport');
-const { transportNarrationIssues } = require('./transport-authority');
+const { transportNarrationIssues, orderedTransportSeconds, stillEnRouteNarration } = require('./transport-authority');
 const { logEvent, closeScenario } = require('./logger');
 const { detectWithConfirmation, splitCareCheckpoint, getProcedure, rollProcedure, PRECHARGE_RE } = require('./dice');
 const { careSeconds, clockStamp, hasBundledSuction } = require('./care-timing');
@@ -396,8 +396,19 @@ function parseTimeTag(reply) {
   if (matches.length === 0) return { cleanedReply: reply, timeMinutes: null };
   const cleanedReply = reply.replace(re, ' ').replace(/\s{2,}/g, ' ').trim();
   const m = matches[matches.length - 1];
-  const timeMinutes = parseInt(m[1], 10) + parseInt(m[2], 10) / 60;
+  const minutes = Number(m[1]), seconds = Number(m[2]);
+  const timeMinutes = Number.isSafeInteger(minutes) && seconds < 60 ? minutes + seconds / 60 : null;
   return { cleanedReply, timeMinutes };
+}
+
+function turnEndMinute(start, time, vitals, rolls, elapsedCareSeconds, report, fallbackMinutes) {
+  let narratedEnd = time;
+  if (!(time > start) && !report) {
+    const lastReading = Math.max(start, ...Object.values(vitals || {}).map(v => v?.tMin ?? start));
+    narratedEnd = lastReading > start ? lastReading
+      : !elapsedCareSeconds && !rolls.some(r => r.continued) ? start + fallbackMinutes : start;
+  }
+  return Math.max(start, narratedEnd ?? start, start + elapsedCareSeconds / 60);
 }
 
 /**
@@ -693,12 +704,18 @@ class Session {
       return { reply: '[Scenario is closed. Start a new scenario.]', rolls: [], closed: true };
     }
 
-    if (!reportMode && !skipMode) skipMode = typedTransportSkip(this, userText);
+    if (reportMode || this.arrivedAtHospital) skipMode = null;
+    else if (!skipMode) skipMode = typedTransportSkip(this, userText);
     const originalOrder = userText;
     const checkpoint = reportMode || skipMode ? { now: userText, pending: '' } : splitCareCheckpoint(userText);
     userText = checkpoint.now;
-    const blockedHandoff = () => this.incident && !this.incident.resolved
-      && /\btransfer(?:red|ring)? (?:of )?care\b/i.test(userText);
+    const wasArrived = this.arrivedAtHospital;
+    const wantsHandoff = ordered(userText, /\btransfer(?:red|ring)? (?:of )?care\b|^\(?handoff\)?$/i);
+    if (wantsHandoff && this.transportDest && !wasArrived && (!this.incident || this.incident.resolved)) {
+      throw operationError('handoff_before_arrival', 'Transport is still in progress. Give the hospital handoff after arrival.', 409);
+    }
+    const blockedHandoff = () => wantsHandoff && ((this.incident && !this.incident.resolved)
+      || (this.transportDest && !wasArrived));
 
     // CLOSE COMMAND — no model turn. The END CALL button (and typed close phrases
     // like "end scenario") end the call directly. If we let the model respond to
@@ -803,7 +820,6 @@ class Session {
     const network = roadNetwork(this.seed);
     const previousDest = this.transportDest;
     const previousCrew = this.crewStatus;
-    const wasArrived = this.arrivedAtHospital;
     const wasDriving = this.moving && !transportParked && !wasArrived;
     const departureOrder = !reportMode && !skipMode ? departureConfirmation(this, userText) : null;
     const departureDenied = departureOrder && (procOverrides.deny || []).includes(departureOrder.key);
@@ -826,7 +842,7 @@ class Session {
       && (this.hasLoaded || wantsLoad) && driverAvailable && !incidentContext.blocked
       ? departureOrder.destination : null;
     const remainingBefore = this._remainingTransportMinutes();
-    const monitoringDrive = !reportMode && !skipMode && !stopping && wasDriving
+    const monitoringDrive = !reportMode && !skipMode && !checkpoint.pending && !stopping && wasDriving
       && network.ground[previousDest] && monitoringTransport(this, userText);
     const expectedArrival = incidentTurnStart + (remainingBefore ?? 0);
     const routeTime = key => travelSeconds(network, this.transportPosition || origin(), key) / 60;
@@ -840,6 +856,14 @@ class Session {
     };
     const minimumObservationSeconds = checkpoint.pending ? 30 : 0;
     const plannedSeconds = timeCare ? Math.max(minimumObservationSeconds, careSeconds(userText, rolls, timingCrew)) : 0;
+    const groundLeg = wasDriving && network.ground[previousDest] && this.transportPosition
+      && !stopping && !(explicitDest && explicitDest !== previousDest) && !incidentContext.blocked;
+    const requestedSeconds = reportMode ? null : orderedTransportSeconds(userText);
+    const fallbackMinutes = !this.turns.length ? 0 : groundLeg ? 0.5 : 2;
+    const pendingReceivingIncident = !this.incident && (this.seed.complication_type === 'er_divert' || this.seed.routine_er_divert
+      || (this.seed.complication_type === 'catastrophic' && this.seed.catastrophe?.id === 'er_overcrowding'));
+    const routineLimit = care => requestedSeconds == null
+      ? Math.max(120, care + 60) : Math.max(requestedSeconds, care);
     if (plannedSeconds) {
       messageText += `\n\n[SYSTEM NOTE: If all the ordered care occurs, the scheduled clock is T+${clockStamp(incidentTurnStart + plannedSeconds / 60)}. Use that time, accounting for any care that is held, declined or delayed and any additional work such as packaging. Do not shorten the elapsed time just because several orders appeared together. Honor explicit sequence and overlap only work that available crew can do concurrently.]`;
     }
@@ -915,6 +939,8 @@ class Session {
       messageText += '\n\n[CAD: The provider ordered a stop. Pull over safely before starting care. Keep the current destination and do not emit EN_ROUTE unless the provider also ordered the rig to resume.]';
     } else if (transportParked && !skipMode) {
       messageText += '\n\n[SYSTEM NOTE: The unit is stopped during transport. Keep the selected destination and keep the unit stopped until the provider orders transport to resume. Emit [EN_ROUTE] when the unit starts moving again.]';
+    } else if (wasArrived) {
+      messageText += '\n\n[CAD: The ambulance is already parked at the receiving hospital. Continue from the bay or the last established bedside location. Do not repeat the drive or arrival.]';
     } else if (this.moving) {
       messageText += '\n\n[SYSTEM NOTE: EN_ROUTE LOCKED — destination is set unless the provider explicitly reroutes. Do NOT ask where to go or invent a new driver. When the provider orders a reroute, emit the new [EN_ROUTE:nearest] or [EN_ROUTE:major] tag.]';
     }
@@ -930,6 +956,11 @@ class Session {
         messageText += monitoringDrive
           ? 'CONTINUE TRANSPORT AND OBSERVATION: Carry forward current care and monitoring through the quiet part of the drive in this response. Stop only for a NEW clinically meaningful change or event requiring a provider decision, or at the hospital, whichever comes first. Existing symptoms, routine repeat readings, and small vital fluctuations do not create a new decision. At a meaningful event before arrival, emit [TRANSPORT_EVENT], give its actual earlier TIME, state the new findings, and return control without arriving. Otherwise summarize the quiet drive and arrival briefly, use the arrival TIME, and await the provider’s handoff. Do not start new treatment, speak for the provider, give a handoff, or finish the call. Never make the player repeat a monitoring order merely to consume driving time.]'
           : 'Resolve the ordered action for its realistic duration. If that interval reaches arrival, narrate reaching the hospital and await the provider’s handoff; otherwise stay en route. The ETA is a travel estimate, not a minimum number of player turns.]';
+        if (groundLeg && !arrivalSkip && !monitoringDrive) {
+          const maxEnd = incidentTurnStart + routineLimit(plannedSeconds) / 60;
+          messageText += '\n\n[CAD: This action can advance the clock no later than T+' + clockStamp(maxEnd)
+            + '. Do not fast-forward the rest of the drive or use future vitals timestamps to advance the clock.]';
+        }
         if (explicitDest && explicitDest !== previousDest && network.ground[explicitDest]) {
           messageText += `\n\n[CAD: If the alternate destination is accepted, its ETA from this position is ${clockStamp(routeTime(explicitDest))}.]`;
         }
@@ -1052,25 +1083,24 @@ class Session {
 
     const modelStarted = performance.now();
     let rawReply = await sendTurn(this.systemPrompt, this.messages, options);
-    // A model turn can reach the hospital without an explicit skip. Stage the
-    // arrival incident BEFORE saving its prose, rather than appending a refusal
-    // after a contradictory welcome/transfer has already happened in the story.
-    let arrivalRepair = '';
-    if (!this.incident && wasDriving && network.ground[previousDest] && this.transportPosition
-        && (hospitalArrival(this.seed, rawReply) || parseTimeTag(rawReply).timeMinutes >= expectedArrival)) {
-      const arrivalContext = prepareIncident(this, userText, reportMode, 'to_arrival', false);
-      if (arrivalContext.blocked) {
-        incidentContext = arrivalContext;
-        diversionArrival = true;
-        const arrivalPosition = drive(network, this.transportPosition, previousDest, remainingBefore);
-        arrivalRepair = `The ambulance reaches the recorded destination at T+${clockStamp(expectedArrival)}, where the receiving incident activates. End at that arrival with the crew retaining care. ${arrivalContext.note}\n${transportContext({ ...this, transportPosition: arrivalPosition, sceneMinute: expectedArrival })}`;
-        this.messages.at(-1).content += '\n\n' + arrivalRepair;
-      }
-    }
+    const checkAccess = text => reconcileAccess(this.access, reconcileRolls(rolls, text),
+      reportMode || skipMode ? [] : accessRemovals(userText, this.patientFocus?.id || 'patient_1', this.patientRecords));
+    const groundTiming = (text, checkedRolls) => {
+      const time = parseTimeTag(text).timeMinutes;
+      const vitals = parseVitalsTag(text).vitals;
+      const care = timeCare ? Math.max(minimumObservationSeconds, careSeconds(userText, checkedRolls, timingCrew)) : 0;
+      const end = Math.max(turnEndMinute(incidentTurnStart, time, vitals, checkedRolls, care, reportMode, fallbackMinutes),
+        woundResult.rolls.length ? woundStartMinute + 0.5 : incidentTurnStart);
+      const checkpointTag = /\[TRANSPORT_EVENT\]/i.test(text);
+      const event = monitoringDrive && (checkpointTag || ((time ?? end) < expectedArrival
+        && significantTransportChange(this.lastVitals, vitals, text)));
+      return { time, end, event, arrives: arrivalSkip || (groundLeg && !event && (monitoringDrive || end >= expectedArrival)),
+        limit: incidentTurnStart + routineLimit(care) / 60 };
+    };
     const authorityIssues = text => {
-      const checked = reconcileAccess(this.access, reconcileRolls(rolls, text),
-        reportMode || skipMode ? [] : accessRemovals(userText, this.patientFocus?.id || 'patient_1', this.patientRecords));
-      const rerouteDest = diversionReroute(this, text, incidentContext, parseEventTags(text).transportDest);
+      const checked = checkAccess(text);
+      const draftRoute = parseEventTags(text).transportDest;
+      const rerouteDest = diversionReroute(this, text, incidentContext, draftRoute);
       const diversionBlocked = this.incident?.id === 'er_divert' && !this.incident.resolved;
       const issues = sceneAuthorityIssues(text, {
         // Active incidents have their own deterministic transport reconciler.
@@ -1081,24 +1111,58 @@ class Session {
         destination: this.transportDest, routeChangeAllowed: changesRoute || Boolean(skipMode) || Boolean(this.incident && !diversionBlocked),
         suppressed: [...suppressed, ...checked.suppressed], access: checked.access, rolls: checked.rolls,
       });
-      issues.push(...transportNarrationIssues(this, text, {
-        position: diversionArrival && incidentContext.blocked && network.ground[previousDest]
+      const visibleDraft = stripProviderSpeech(text);
+      const claims = hospitalArrivals(this.seed, visibleDraft);
+      const timing = groundTiming(text, checked.rolls);
+      const arrivalIncident = diversionArrival && incidentContext.blocked;
+      const dest = arrivalIncident
+        ? this.incident.divertedDest || previousDest || orderedDestination(this.seed, userText) || 'nearest'
+        : arrivalSkip ? previousDest || explicitDest || draftRoute || 'nearest' : previousDest;
+      const transferStarted = wasDriving && previousDest && !network.ground[previousDest] && !stopping && !reportMode;
+      issues.push(...transportNarrationIssues(this, visibleDraft, {
+        position: arrivalIncident && network.ground[previousDest]
           ? drive(network, this.transportPosition || origin(), previousDest, remainingBefore) : this.transportPosition,
         rerouteDest: rerouteDest || (changesRoute && !incidentContext.blocked ? explicitDest : null),
-        elapsedMinutes: Math.max(0, (parseTimeTag(text).timeMinutes ?? incidentTurnStart) - incidentTurnStart),
-        blocked: Boolean(incidentContext.blocked), arriving: diversionArrival,
+        elapsedMinutes: Math.max(0, (timing.time ?? incidentTurnStart) - incidentTurnStart),
+        blocked: Boolean(incidentContext.blocked), arriving: arrivalIncident,
       }));
-      if (departureRequired && hospitalArrival(this.seed, text)) issues.push('The order starts transport from the recorded position. End this turn departing, not arriving at the hospital.');
+      if (groundLeg && !arrivalSkip && !monitoringDrive && !arrivalIncident && timing.end > timing.limit + 1e-7) {
+        issues.push('This action cannot move the clock past T+' + clockStamp(timing.limit)
+          + '. Keep the time and new observations within the time needed for the current order.');
+      }
+      if (timing.event && !(timing.time > incidentTurnStart && timing.end < expectedArrival)) {
+        issues.push('The transport event requires a TIME after this turn starts and before the scheduled hospital arrival. Stop at the event and return control.');
+      }
+      if (claims.some(claim => claim.destination && dest && claim.destination !== dest)
+          && (groundLeg || arrivalSkip || transferStarted || arrivalIncident)) {
+        issues.push('Any hospital arrival must be at the recorded destination, not another hospital.');
+      }
+      if (claims.length && !wasArrived && !timing.arrives && !arrivalIncident && !transferStarted
+          && !this.incident?.bedAvailableMinute && !(this.incident?.id === 'er_divert'
+            && this.transportPosition && remainingBefore === 0)) {
+        issues.push('This turn does not complete the remaining drive. Keep the crew en route or parked as recorded. Do not narrate a hospital arrival.');
+      }
+      if (arrivalSkip && !network.ground[dest] && !claims.length) {
+        issues.push('There is no modeled ground route. Complete the established transfer and narrate physical hospital arrival before ending the skip.');
+      }
+      if ((timing.arrives || arrivalIncident) && stillEnRouteNarration(claims.at(-1)?.after ?? visibleDraft)) {
+        issues.push('The route reaches the receiving hospital this turn. Remove any remaining ETA or claim that the unit ends this turn en route.');
+      }
+      if (!wasArrived && (groundLeg || arrivalSkip || arrivalIncident)
+          && !(timing.arrives && pendingReceivingIncident && !arrivalIncident)
+          && /\b(?:handoff (?:is )?complete|(?:accepts?|accepted|completes?|completed) (?:the )?(?:handoff|transfer of care)|(?:the )?(?:receiving|hospital|ED) team takes over care)\b/i.test(visibleDraft.replace(/\[[^\]]*\]/g, ''))) {
+        issues.push('The provider has not given a hospital handoff. Keep care with the crew and return control to the provider.');
+      }
       return issues;
     };
+    const repairTransport = (text, issues) => sendTurn(this.systemPrompt, [...this.messages,
+      { role: 'assistant', content: text },
+      { role: 'user', content: '[SYSTEM NOTE: Regenerate this scene reply. It contradicted server authority: '
+        + issues.join(' ') + ' Preserve the actual ordered actions and recorded state. Retain the canonical footer.]' },
+    ], { ...options, timeoutMs: Math.max(1, (options.timeoutMs ?? REQUEST_TIMEOUT_MS) - (performance.now() - modelStarted)) });
     const authorityProblems = authorityIssues(rawReply);
-    if (arrivalRepair) authorityProblems.push(arrivalRepair);
     if (authorityProblems.length) {
-      rawReply = await sendTurn(this.systemPrompt, [...this.messages,
-        { role: 'assistant', content: rawReply },
-        { role: 'user', content: '[SYSTEM NOTE: Regenerate this scene reply. It contradicted server authority: '
-          + authorityProblems.join(' ') + ' Preserve the actual ordered actions and recorded state. Retain the canonical footer.]' },
-      ], { ...options, timeoutMs: Math.max(1, (options.timeoutMs ?? REQUEST_TIMEOUT_MS) - (performance.now() - modelStarted)) });
+      rawReply = await repairTransport(rawReply, authorityProblems);
       if (authorityIssues(rawReply).length) throw operationError('invalid_scene_reply',
         'The scene contradicted recorded access or transport orders. No changes were saved; please retry.', 502);
     }
@@ -1132,6 +1196,28 @@ class Session {
     if (authorityIssues(rawReply).length) throw operationError('invalid_scene_reply',
       'The scene contradicted recorded access or transport orders. No changes were saved; please retry.', 502);
 
+    // Activate a receiving incident only after the accepted draft actually
+    // reaches the end of the route, never from somebody's arrival dialogue.
+    const acceptedTiming = groundTiming(rawReply, checkAccess(rawReply).rolls);
+    const groundArrival = groundLeg && acceptedTiming.arrives;
+    if (!this.incident && groundArrival && !arrivalSkip) {
+      const arrivalContext = prepareIncident(this, userText, reportMode, 'to_arrival', false);
+      if (arrivalContext.blocked) {
+        incidentContext = arrivalContext;
+        diversionArrival = true;
+        const arrivalPosition = drive(network, this.transportPosition, previousDest, remainingBefore);
+        rawReply = await repairTransport(rawReply, [
+          'The ambulance reaches the recorded destination at T+' + clockStamp(expectedArrival)
+          + ', where the receiving incident activates. End at that arrival with the crew retaining care. '
+          + arrivalContext.note + '\n' + transportContext({ ...this, transportPosition: arrivalPosition, sceneMinute: expectedArrival }),
+        ]);
+        if (authorityIssues(rawReply).length || hemorrhage.narrationIssues(rawReply, this.wounds).length
+            || isUnframedSceneReply(rawReply)) {
+          throw operationError('invalid_scene_reply', 'The scene contradicted the receiving incident. No changes were saved; please retry.', 502);
+        }
+      }
+    }
+
     options.signal?.throwIfAborted();
     rawReply = hemorrhage.discoverWounds(this.wounds,rawReply,this.seed);
     if (!rollContext.managed_hemorrhage && this.wounds.length) {
@@ -1148,9 +1234,7 @@ class Session {
         ? rawReply.replace(/\[EN_ROUTE[^\]]*\]/gi, routeTag)
         : rawReply.replace(/(?=\[(?:CREW_STATUS|PATIENT_FOCUS|VITALS|TIME):)/, routeTag + '\n');
     }
-    const narratedArrival = wasDriving && !stopping && hospitalArrival(this.seed, rawReply);
-    const transportEvent = monitoringDrive && !narratedArrival
-      && significantTransportChange(this.lastVitals, parseVitalsTag(rawReply).vitals, rawReply);
+    const narratedArrival = hospitalArrival(this.seed, stripProviderSpeech(rawReply));
     rawReply = rawReply.replace(/\s*\[TRANSPORT_EVENT\]\s*/gi, '\n');
 
     // Keep the raw reply (with [VITALS:] tag) in Claude's message history so it
@@ -1407,40 +1491,19 @@ class Session {
     }
 
     // Transfers without a modeled ground route still use narrated arrival.
-    if (this.moving && !this.arrivedAtHospital && !network.ground[this.transportDest]
-        && !reportMode && !(this.incident && !this.incident.resolved)) {
+    if (wasDriving && this.moving && previousDest === this.transportDest && !network.ground[this.transportDest]
+        && !stopping && !reportMode && !(this.incident && !this.incident.resolved)) {
       if (narratedArrival) this.arrivedAtHospital = true;
     }
 
-    // Advance scene clock.
-    // Primary:   [TIME: M:SS] tag — Claude's explicit, authoritative timestamp.
-    // Secondary: vitals @T+M:SS timestamps — used only if TIME tag absent.
-    // Fallback:  fixed increment for care turns only; missing report time holds
-    // the last known clock rather than inventing the duration of an exchange.
+    // Use the same elapsed-time rule that checked the narration.
     this.lastReplyHadTime = timeMinutes !== null;
-    if (timeMinutes !== null && timeMinutes > this.sceneMinute) {
-      this.sceneMinute = timeMinutes;
-    } else if (!reportMode) {
-      // TIME tag absent or didn't advance — try vitals timestamps
-      let maxTMin = null;
-      if (vitals) {
-        for (const v of Object.values(vitals)) {
-          if (v && typeof v.tMin === 'number' && (maxTMin === null || v.tMin > maxTMin)) {
-            maxTMin = v.tMin;
-          }
-        }
-      }
-      if (maxTMin !== null && maxTMin > this.sceneMinute) {
-        this.sceneMinute = maxTMin;
-      } else if (!elapsedCareSeconds && !reconciledRolls.some(r => r.continued) && this.turns.length > 0) {
-        // Opening dispatch establishes T+0; later care turns use a fallback.
-        this.sceneMinute += 2;
-      }
-    }
+    this.sceneMinute = groundLeg && !incidentContext.blocked ? acceptedTiming.end
+      : turnEndMinute(incidentTurnStart, timeMinutes, vitals, reconciledRolls, elapsedCareSeconds, reportMode, fallbackMinutes);
 
     const minimumCareTime = incidentTurnStart + elapsedCareSeconds / 60;
-    if (elapsedCareSeconds && (this.sceneMinute < minimumCareTime || timeMinutes === null)) {
-      this.sceneMinute = Math.max(this.sceneMinute, minimumCareTime);
+    if ((elapsedCareSeconds && !(timeMinutes >= minimumCareTime))
+        || (groundLeg && !incidentContext.blocked && timeMinutes !== this.sceneMinute)) {
       const message = this.messages.at(-1);
       message.content = `${parseTimeTag(message.content).cleanedReply}\n[TIME: ${clockStamp(this.sceneMinute)}]`;
       this.lastReplyHadTime = true;
@@ -1473,8 +1536,19 @@ class Session {
       message.content = `${parseTimeTag(message.content).cleanedReply}\n[TIME: ${clockStamp(minute)}]`;
       this.lastReplyHadTime = true;
     };
+    const addArrivalNotice = notice => {
+      reply += '\n\n' + notice;
+      const message = this.messages.at(-1);
+      message.content = message.content.replace(/(?=\[(?:CREW_STATUS|PATIENT_FOCUS|VITALS|TIME):)/, notice + '\n');
+    };
+    const announceArrival = () => {
+      if (!narratedArrival) {
+        const hospital = this.seed.hospitals?.[this.transportDest]?.name || 'the receiving hospital';
+        addArrivalNotice('The ambulance arrives at ' + hospital + '. The receiving team is ready for your handoff.');
+      }
+    };
     if (!blocked && wasDriving && stillDriving && previousDest === dest && ground
-        && (narratedArrival || (monitoringDrive && !transportEvent))) {
+        && groundArrival) {
       // Keep prose, route position, saved clock and animation on one arrival.
       // A half-minute model footer cannot turn quiet monitoring into another
       // compulsory turn or leave the rig "seven minutes out" at the ED.
@@ -1487,6 +1561,7 @@ class Session {
         this.transportPosition = drive(network, this.transportPosition, dest, travel);
       }
       this.arrivedAtHospital = true;
+      announceArrival();
     } else if (!wasArrived && diversionArrival && this.incident?.id === 'er_divert' && blocked) {
       const divertedDest = this.incident.divertedDest;
       if (network.ground[divertedDest]) {
@@ -1502,18 +1577,20 @@ class Session {
         const trigger = this.seed.events.findLast(event => event.event_type === 'complication'
           && event.detail === 'er_divert triggered');
         if (trigger) trigger.scene_minute = this.sceneMinute;
-        if (!/\b(?:divert|diversion)\b/i.test(reply)) {
-          const notice = 'The ambulance reaches the ED. The receiving ER is on diversion; choose another destination.';
-          reply += '\n' + notice;
-          const message = this.messages.at(-1);
-          message.content = message.content.replace(/(?=\[(?:CREW_STATUS|PATIENT_FOCUS|VITALS|TIME):)/, notice + '\n');
+        if (!narratedArrival || !/\b(?:divert|diversion)\b/i.test(reply)) {
+          addArrivalNotice('The ambulance reaches the ED. The receiving ER is on diversion; choose another destination.');
         }
       }
-    } else if (!wasArrived && wasDriving && blocked && this.incident?.bedAvailableMinute) {
-      if (this.transportPosition && ground) {
-        this.transportPosition = drive(network, this.transportPosition, dest, remainingBefore);
+    } else if (!wasArrived && blocked && this.incident?.bedAvailableMinute && !incidentContext.wasActive) {
+      this.transportDest ||= orderedDestination(this.seed, userText) || 'nearest';
+      this.departSceneMinute ??= incidentTurnStart;
+      if (network.ground[this.transportDest]) {
+        this.transportPosition ||= origin();
+        this.transportPosition = drive(network, this.transportPosition, this.transportDest,
+          travelSeconds(network, this.transportPosition, this.transportDest) / 60);
       }
-    } else if (!blocked && wasDriving && stillDriving && previousDest === dest && ground && this.transportPosition) {
+      if (!narratedArrival) addArrivalNotice('The ambulance reaches the ED. No bed is available; continue care in the rig.');
+    } else if (!blocked && groundLeg && stillDriving && previousDest === dest) {
       this.transportPosition = drive(network, this.transportPosition, dest, this.sceneMinute - incidentTurnStart);
       if (travelSeconds(network, this.transportPosition, dest) === 0) {
         const arrivalIncident = prepareIncident(this, userText, reportMode, 'to_arrival', false);
@@ -1531,13 +1608,10 @@ class Session {
         } else {
           this.arrivedAtHospital = true;
           finalizeClock(incidentTurnStart + remainingBefore);
-          if (!narratedArrival) arrivalNotice = 'The ambulance arrives at the receiving hospital. The crew is ready for your handoff.';
+          announceArrival();
         }
         if (arrivalNotice) {
-          reply += '\n' + arrivalNotice;
-          const message = this.messages.at(-1);
-          message.content = message.content.replace(/(?=\[(?:CREW_STATUS|PATIENT_FOCUS|VITALS|TIME):)/,
-            arrivalNotice + '\n');
+          addArrivalNotice(arrivalNotice);
         }
       }
     }
@@ -1551,7 +1625,10 @@ class Session {
       const tag = `[CREW_STATUS: partner=${partner} captain=${captain}${driver ? ' driver=' + driver : ''}]`;
       assistant.content = assistant.content.replace(/\[CREW_STATUS:[^\]]*\]/i, tag);
     }
-    if (this.moving && !stillDriving && !this.arrivedAtHospital) this.moving = false;
+    if (this.arrivedAtHospital || !stillDriving) this.moving = false;
+    if (this.arrivedAtHospital && this.crewStatus?.partner === 'driving') {
+      this.crewStatus = { ...this.crewStatus, partner: 'on_scene' };
+    }
 
     this._syncBackup('', false, null, true);
 

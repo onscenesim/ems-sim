@@ -165,17 +165,46 @@ function monitoringTransport(session, text) {
   return typedTransportSkip(session, 'continue monitoring until ' + endpoint) === 'to_arrival';
 }
 
-function hospitalArrival(seed, text) {
+function hospitalArrivals(seed, text) {
   const hospitals = seed.hospitals || REGIONS.find(r => r.id === seed.region)?.hospitals;
-  return text.replace(/\[[^\]]*\]/g, '').split(/(?<=[.!?])\s+|\n/).some(sentence => {
-    if (/\b(?:will|would|could|should|not|never|haven't|haven’t|before|once|when|if)\b/i.test(sentence)) return false;
-    const place = /\b(?:hospital|emergency department|(?:ambulance|ed|hospital) bay|bay doors?|hospital bed|resuscitation bay)\b/i.test(sentence)
-      || Object.values(hospitals || {}).some(h => sentence.toLowerCase().includes(h.name.toLowerCase()));
-    return place && (
-      (/\b(?:ambulance|rig|unit|medic\s*\d+|crew|we|you)\b/i.test(sentence)
-        && /\b(?:arriv(?:e|es|ed)|reach(?:es|ed)?|pull(?:s|ed)? (?:in|into|up)|(?:final )?turn into|(?:is|are|comes? to a) (?:now )?(?:halt|stop)|we(?:'re| are| have arrived|’re))\b/i.test(sentence))
-      || /\b(?:stretcher|patient)\b.{0,65}\b(?:wheel(?:s|ed)?|transferred?|moved?)\b/i.test(sentence));
+  const escape = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+  const names = Object.values(hospitals || {}).map(h => escape(h.name));
+  const place = '(?:' + [...names, '(?:(?:receiving|nearest|closer|community|major|referral) )?hospital',
+    'emergency department', '(?:(?:ambulance|ed|hospital|resuscitation) )?bay(?: doors?)?', 'ED', 'ER'].join('|') + ')';
+  const ownUnit = '(?:(?:the|our) (?:ambulance|rig|unit|crew)|'
+    + (seed.unit_name ? escape(seed.unit_name) : 'medic\\s*\\d+') + '|we|you)';
+  const location = '(?:(?:the|a|an) )?(?:covered )?(?<place>' + place + ')'
+    + '\\b(?!\\s+(?:exit|sign|turnoff|turn-off|route|road|campus exit|on-ramp|off-ramp|in \\d))';
+  // Tie the destination to our unit's movement. A radio report, another rig
+  // arriving, or reaching for equipment near a named hospital proves nothing.
+  const movement = '(?:arriv(?:e|es|ed) (?:at|in)|reach(?:es|ed)?|pull(?:s|ed)? (?:in to|into|up to|under)|'
+    + '(?:turns?|makes? the final turn) into|(?:stop(?:s|ped)?|comes? to a (?:halt|stop)) at)';
+  const arrival = new RegExp('(?:^|[,:;"“]|\\b(?:and|then)\\s)\\s*'
+    + '(?:(?:' + ownUnit + "\\s+|we['’]ve\\s+)(?:(?:finally|now|has|have|just)\\s+)*" + movement
+    + "|we(?:['’]re| are) (?:now )?(?:here,? )?at"
+    + '|(?:the )?(?:stretcher|patient) is (?:wheeled|moved|transferred) (?:in to|into|onto))\\s+' + location, 'i');
+  const prose = text.replace(/\[[^\]]*\]/g, '');
+  let nextOffset = 0;
+  return prose.split(/(?<=[.!?])(?:["”])?\s+|\n/).flatMap(sentence => {
+    const offset = prose.indexOf(sentence, nextOffset);
+    nextOffset = offset + sentence.length;
+    if (/\?\s*["”]?$|\b(?:will|would|could|should|not|never|before|once|when|if|previously|earlier|minutes? ago)\b/i.test(sentence)) return [];
+    const match = arrival.exec(sentence);
+    if (!match) return [];
+    const ending = sentence.slice(match.index + match[0].length);
+    if (/^\s+(?:in|after|within)\s+(?:(?:another|about|roughly)\s+)?[\w-]+\s+(?:more\s+)?(?:minutes?|seconds?)\b/i.test(ending)) return [];
+    const speaker = /^([^:]+):\s*["“]/.exec(sentence);
+    if (speaker && /\bwe(?:\b|['’])/i.test(match[0])
+        && ![seed.crew_partner, seed.crew_transport_driver, seed.crew_captain].includes(speaker[1].trim())) return [];
+    const atNamedHospital = /^\s+at\s+(?:the\s+)?([^,!.?]+)/i.exec(ending);
+    const destination = orderedDestination(seed, match.groups.place)
+      || (atNamedHospital ? orderedDestination(seed, atNamedHospital[1]) : null);
+    return [{ destination, after: prose.slice(offset + match.index + match[0].length) }];
   });
+}
+
+function hospitalArrival(seed, text) {
+  return hospitalArrivals(seed, text).length > 0;
 }
 
 function significantTransportChange(before, after, text) {
@@ -219,4 +248,4 @@ function transportStatus(session) {
 
 module.exports = { roadNetwork, origin, drive, travelSeconds, legacyEta, orderedDestination, correctedDestination,
   destinationDepartureOrdered, departureConfirmation, hospitalReportDestination, transportContext, typedTransportSkip,
-  monitoringTransport, hospitalArrival, significantTransportChange, transportStatus };
+  monitoringTransport, hospitalArrival, hospitalArrivals, significantTransportChange, transportStatus };
