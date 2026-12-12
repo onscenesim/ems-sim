@@ -1480,6 +1480,7 @@ async function playTurnRolls(rolls, { manualShock = false } = {}) {
     } else if (['bleeding_control', 'tourniquet', 'chest_seal', 'pacing'].includes(r.procedure_id)) {
       await animateProcedureScene(r.procedure_id, r.procedure_id, r.outcome);
     }
+    if (r.procedure_id === 'vacuum_mattress') await animateVacuumMattress(r);
     if (r.procedure_id === 'splinting') await animateTraumaScene('splint', r);
     if (r.procedure_id === 'sling_and_swathe') await animateTraumaScene('sling', r);
     if (r.procedure_id === 'pelvic_binder') await animateTraumaScene('binder', r);
@@ -3048,7 +3049,7 @@ function configureResuscitationPatient(patient) {
   const variant = window.TransportPatient?.variantFor(patient) || 'adult';
   const sex = patient?.sex === 'female' ? 'female' : 'male';
   const profile = variant === 'baby' ? 'baby' : variant === 'child' ? `child-${sex}` : sex;
-  for (const id of ['cpr', 'bvm', 'lucas', 'chest_seal', 'defib', 'pacing', 'ekg', 'trauma']) {
+  for (const id of ['cpr', 'bvm', 'lucas', 'chest_seal', 'defib', 'pacing', 'ekg', 'trauma', 'vacuum-mattress']) {
     const overlay = document.getElementById(`${id}-overlay`);
     // No infant LUCAS art: the presentation fallback is the existing child model.
     const selected = id === 'lucas' && profile === 'baby' ? 'child-male' : profile;
@@ -3535,6 +3536,13 @@ function animateGlucometry(glucose) {
   document.getElementById('glucometry-unit').style.display = digits ? '' : 'none';
   document.getElementById('glucometry-label').textContent = `${displayed} mg/dL`;
   return showFieldScene(overlay, null, FIELD_SCENE_TIMING.glucometry);
+}
+
+function animateVacuumMattress(roll) {
+  const overlay = document.getElementById('vacuum-mattress-overlay');
+  if (!overlay) return Promise.resolve();
+  document.getElementById('vacuum-mattress-result').textContent = roll.outcome || '';
+  return showFieldScene(overlay, roll.outcome, FIELD_SCENE_TIMING.trauma);
 }
 
 function animateTraumaScene(variant, roll) {

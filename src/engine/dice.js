@@ -605,6 +605,14 @@ function rollProcedure(procedureOrId, contextFlags = {}, difficulty = 'NORMAL') 
     return { procedure_id: proc.id, patient: proc.patient || 'primary', no_roll: true, outcome: 'SUCCESS', dc: null, roll: null };
   }
 
+  // A DC-1 guaranteed application still rolls a real d20. No natural-one,
+  // timed, or difficulty penalty can turn it into a procedural failure.
+  if (proc.always_success) {
+    return { procedure_id: proc.id, patient: proc.patient || 'primary',
+      dc: proc.dc[0], base_dc: proc.dc[0], penalty_applied: 0,
+      both_rolls: null, disadvantage: false, roll: rollD20(), outcome: 'SUCCESS', no_roll: false };
+  }
+
   let dc = selectDC(proc, contextFlags);
   if (!dc) dc = proc.dc[0];
 

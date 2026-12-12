@@ -192,7 +192,7 @@ function assembleSeedBlock(seed) {
   lines.push('--- UNIT EQUIPMENT ---');
 
   if (seed.provider_level === 'BLS') {
-    lines.push('BLS UNIT. Standard equipment: BVMs (infant/ped/adult), OPA/NPA set, O2 delivery (NC, simple mask, NRB), BP cuffs, stethoscope, standalone pulse oximeter, glucometer, 2x CAT tourniquets, hemostatic gauze, pressure bandages, occlusive chest seals, needle decompression, splints, c-collars, LSB, scoop stretcher, stair chair, stretcher, soft restraints, OB kit.');
+    lines.push('BLS UNIT. Standard equipment: BVMs (infant/ped/adult), OPA/NPA set, O2 delivery (NC, simple mask, NRB), BP cuffs, stethoscope, standalone pulse oximeter, glucometer, 2x CAT tourniquets, hemostatic gauze, pressure bandages, occlusive chest seals, needle decompression, splints, c-collars, LSB, vacuum mattress, scoop stretcher, stair chair, stretcher, soft restraints, OB kit.');
     lines.push('BLS AIRWAYS: Supraglottic airways (King LT, i-Gel) only. NO intubation equipment. NO cric kit.');
     lines.push(seed.protocols
       ? 'AED on board for shockable arrest rhythms. ECG acquisition/transmission device available for ordered 12-leads (including additional views); this does not provide continuous rhythm monitoring, capnography, manual defibrillation, cardioversion or pacing.'
@@ -202,7 +202,7 @@ function assembleSeedBlock(seed) {
     lines.push('BLS vitals: SpO2 (pulse ox), BP (manual cuff + stethoscope), RR (manual count), Glucose (glucometer), GCS, Pain. HR = manual pulse rate only — no monitor-derived values.');
   } else {
     lines.push('ALS UNIT. Full ALS equipment on board — trust providers to know their scope.');
-    lines.push('Bags: jump bag (BLS supplies + glucometer + pulse ox + hemostatic gauze), airway bag (direct + video laryngoscopy, ETTs 6.0–8.5mm, King LT/i-Gel, surgical cric kit, CPAP, waveform capnography, PEEP valve, Yankauer), drug bag (full ALS formulary), IO kit (EZ-IO + FAST1), trauma bag (hemorrhage control, chest seals, needle decompression, traction splint), OB kit.');
+    lines.push('Bags: jump bag (BLS supplies + glucometer + pulse ox + hemostatic gauze), airway bag (direct + video laryngoscopy, ETTs 6.0–8.5mm, King LT/i-Gel, surgical cric kit, CPAP, waveform capnography, PEEP valve, Yankauer), drug bag (full ALS formulary), IO kit (EZ-IO + FAST1), trauma bag (hemorrhage control, chest seals, needle decompression, traction splint), OB kit. Adult and pediatric vacuum mattresses are available with transport equipment.');
     lines.push('Cardiac monitor/defibrillator — standalone device with a handle, not stored in any bag. Integrates: 12-lead ECG, SpO2, ETCO2/waveform capnography, NIBP, pacing, cardioversion, defibrillation. Call it "the monitor."');
     lines.push('Monitor aliases: LP, LP12, LP15, LP20, LifePak, LIFEPAK, Physio-Control, Zoll, Corpuls, the defibrillator, the defib, the AED, the 12-lead machine — all mean the monitor. Accept any; never correct.');
     lines.push('LUCAS/AutoPulse (mechanical CPR) = "the LUCAS"; transport ventilator = "the vent"; infusion pump = "the pump."');

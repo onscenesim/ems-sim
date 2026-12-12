@@ -479,3 +479,28 @@
   74% { transform: translateY(4px) rotate(-2deg); }
   85%, 100% { transform: none; }
 }
+
+/* Vacuum mattress: a stationary, featureless patient while the orange shell molds in. */
+#vacuum-mattress-overlay .vm-size { transform-origin: 180px 125px; }
+#vacuum-mattress-overlay[data-patient-profile^="child-"] .vm-size { transform: scale(.73); }
+#vacuum-mattress-overlay[data-patient-profile="baby"] .vm-size { transform: scale(.48); }
+#vacuum-mattress-overlay :is(.vm-female, .vm-baby) { display: none; }
+#vacuum-mattress-overlay:is([data-patient-profile="female"],[data-patient-profile="child-female"]) .vm-male,
+#vacuum-mattress-overlay[data-patient-profile="baby"] .vm-male { display: none; }
+#vacuum-mattress-overlay:is([data-patient-profile="female"],[data-patient-profile="child-female"]) .vm-female,
+#vacuum-mattress-overlay[data-patient-profile="baby"] .vm-baby { display: inline; }
+#vacuum-mattress-overlay .vm-bed { transform-origin: 180px 125px; }
+#vacuum-mattress-overlay.visible .vm-bed { animation: vm-mold var(--field-duration) ease-in-out both; }
+#vacuum-mattress-overlay.visible .vm-left { animation: vm-left-mold var(--field-duration) ease-in-out both; }
+#vacuum-mattress-overlay.visible .vm-right { animation: vm-right-mold var(--field-duration) ease-in-out both; }
+#vacuum-mattress-overlay.visible .vm-straps { animation: vm-secure var(--field-duration) ease both; }
+@keyframes vm-mold { 0%, 20% { transform: scale(1.05,1.02); } 70%,100% { transform: scale(.94,1); } }
+@keyframes vm-left-mold { 0%,20% { transform: translateX(-3px); } 70%,100% { transform: translateX(8px); } }
+@keyframes vm-right-mold { 0%,20% { transform: translateX(3px); } 70%,100% { transform: translateX(-8px); } }
+@keyframes vm-secure { 0%, 60% { opacity: 0; } 82%,100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  #vacuum-mattress-overlay.visible .vm-bed { animation: none; transform: scale(.94,1); }
+  #vacuum-mattress-overlay.visible .vm-left { animation: none; transform: translateX(8px); }
+  #vacuum-mattress-overlay.visible .vm-right { animation: none; transform: translateX(-8px); }
+  #vacuum-mattress-overlay.visible .vm-straps { animation: none; opacity: 1; }
+}

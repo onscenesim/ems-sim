@@ -14,7 +14,7 @@
   <script src="/analytics-config.js"></script>
   <script src="/analytics.js?v=1"></script>
   <link rel="stylesheet" href="airway-scenes.css?v=7">
-  <link rel="stylesheet" href="field-scenes.css?v=20">
+  <link rel="stylesheet" href="field-scenes.css?v=21">
 </head>
 <body>
 
@@ -2859,6 +2859,61 @@
       <div id="glucometry-label" class="field-result"></div>
     </div>
 
+    <div id="vacuum-mattress-overlay" class="field-scene" data-patient-profile="male" aria-hidden="true">
+      <div class="field-header">VACUUM MATTRESS</div>
+      <svg viewBox="0 0 360 250" aria-hidden="true">
+        <defs>
+          <linearGradient id="vm-body" x1="0" y1="0" x2="1" y2=".3">
+            <stop stop-color="#e5edf0"/><stop offset=".48" stop-color="#b9c9cf"/><stop offset="1" stop-color="#738b96"/>
+          </linearGradient>
+          <linearGradient id="vm-orange" x1="0" y1="0" x2="1" y2="1">
+            <stop stop-color="#ffb34b"/><stop offset=".45" stop-color="#ed812e"/><stop offset="1" stop-color="#9d3f18"/>
+          </linearGradient>
+          <linearGradient id="vm-edge" x1="0" y1="0" x2="1" y2="0">
+            <stop stop-color="#a6451c"/><stop offset=".55" stop-color="#f69839"/><stop offset="1" stop-color="#ffb65b"/>
+          </linearGradient>
+        </defs>
+        <rect class="field-backdrop" x="8" y="5" width="344" height="240" rx="6"/>
+        <g class="vm-size">
+          <g class="vm-bed">
+            <rect x="117" y="17" width="126" height="216" rx="24" fill="#0d141b" opacity=".7" transform="translate(3 4)"/>
+            <path d="M137 17 Q180 12 223 17 Q241 18 244 39 L241 211 Q239 233 218 234 L142 234 Q120 233 117 211 L116 39 Q119 18 137 17Z" fill="url(#vm-orange)" stroke="#9a431c" stroke-width="2"/>
+            <rect x="150" y="23" width="60" height="24" rx="7" fill="#ef9c48" stroke="#bd571f"/>
+            <g fill="none" stroke="#21252a" stroke-width="4" stroke-linejoin="round">
+              <path d="M117 67H106V88H117 M243 67H254V88H243 M117 122H106V143H117 M243 122H254V143H243 M117 177H106V198H117 M243 177H254V198H243"/>
+            </g>
+            <path d="M129 55l7 22-6 26 8 31-5 40 6 31 M231 55l-7 22 6 26-8 31 5 40-6 31" fill="none" stroke="#a74c21" opacity=".6" stroke-width="1.5"/>
+            <circle cx="226" cy="216" r="5" fill="#426a93" stroke="#283e53" stroke-width="2"/>
+          </g>
+          <g class="vm-person" fill="url(#vm-body)" stroke="#536b77" stroke-width="1" stroke-linejoin="round">
+            <g class="vm-male">
+              <circle cx="180" cy="49" r="17"/>
+              <path d="M164 70Q180 65 196 70L205 78 211 128Q211 134 205 135L199 134 192 94V132L195 202Q195 211 187 211Q180 211 180 202L179 153 176 202Q176 211 168 211Q161 211 161 202L165 132V94L159 134Q151 139 149 130L154 80Z"/>
+            </g>
+            <g class="vm-female">
+              <circle cx="180" cy="49" r="17"/>
+              <path d="M165 70Q180 65 195 70L204 78 211 128Q211 134 205 135L199 134 192 94 189 111 202 150 191 150 192 202Q192 211 184 211Q178 211 178 202L176 151 174 202Q174 211 166 211Q159 211 159 202L164 150 158 150 171 111 168 94 160 134Q152 139 149 130L156 80Z"/>
+            </g>
+            <g class="vm-baby">
+              <circle cx="180" cy="52" r="24"/>
+              <path d="M159 81Q180 71 201 81L212 113Q213 122 206 124L199 122 194 108 196 144 191 189Q189 200 180 197L177 160 174 189Q172 200 163 197L159 144 165 108 158 122Q147 126 146 116Z"/>
+            </g>
+          </g>
+          <g class="vm-side vm-left">
+            <path d="M118 36 Q135 50 140 79L145 132 139 206Q135 228 119 226L116 40Z" fill="url(#vm-edge)" stroke="#a4481e" stroke-width="1.5"/>
+          </g>
+          <g class="vm-side vm-right">
+            <path d="M242 36 Q225 50 220 79L215 132 221 206Q225 228 241 226L244 40Z" fill="url(#vm-edge)" stroke="#a4481e" stroke-width="1.5"/>
+          </g>
+          <g class="vm-straps" fill="#292e31">
+            <path d="M130 81H230V89H130Z M137 133H223V141H137Z M134 181H226V189H134Z"/>
+            <g fill="#434b50" stroke="#13171a"><rect x="173" y="79" width="14" height="12" rx="2"/><rect x="173" y="131" width="14" height="12" rx="2"/><rect x="173" y="179" width="14" height="12" rx="2"/></g>
+          </g>
+        </g>
+      </svg>
+      <div id="vacuum-mattress-result" class="field-result"></div>
+    </div>
+
     <div id="trauma-overlay" class="field-scene" aria-hidden="true">
       <div id="trauma-header" class="field-header"></div>
       <svg viewBox="0 0 360 250" aria-hidden="true">
@@ -3502,7 +3557,7 @@
   <script src="timed-mode.js?v=1"></script>
   <link rel="stylesheet" href="black-cloud.css?v=2">
   <script src="black-cloud.js?v=7"></script>
-  <script src="app.js?v=161"></script>
+  <script src="app.js?v=162"></script>
   <script src="tutorial.js?v=1"></script>
   <script src="cosmetics-catalog.js?v=4"></script>
   <script src="pen-kit.js?v=9"></script>
