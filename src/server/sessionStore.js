@@ -200,6 +200,9 @@ function restoreSession(snapshot) {
   session.sceneMinute = snapshot.sceneMinute || 0;
   session.closed      = snapshot.closed      || false;
   session.turns       = snapshot.turns       || [];
+  session.rollbackHistory = snapshot.rollbackHistory || [];
+  session.rollbackUsed = snapshot.rollbackUsed || 0;
+  session.turnRevision = snapshot.turnRevision || 0;
   session.hasLoaded   = snapshot.hasLoaded   || false;
   session.moving      = snapshot.moving      || false;
   session.incident = snapshot.incident || null;

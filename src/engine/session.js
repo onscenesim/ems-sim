@@ -9,10 +9,11 @@ const { roadNetwork, origin, drive, travelSeconds, legacyEta, orderedDestination
   correctedDestination, destinationDepartureOrdered, departureConfirmation, transportContext } = require('./transport');
 const { transportNarrationIssues, orderedTransportSeconds, stillEnRouteNarration } = require('./transport-authority');
 const { logEvent, closeScenario } = require('./logger');
-const { detectWithConfirmation, splitCareCheckpoint, getProcedure, rollProcedure, PRECHARGE_RE } = require('./dice');
+const { detectWithConfirmation, splitCareCheckpoint, normalizeDictatedEquipment, getProcedure, rollProcedure, PRECHARGE_RE } = require('./dice');
 const { careSeconds, clockStamp, hasBundledSuction } = require('./care-timing');
 const { ongoingCareFor, careEvents } = require('./ongoing-care');
-const { ordered } = require('./command-intent');
+const { resolveIVClarification, ivNarrationIssues } = require('./iv-orders');
+const { ordered, commandClauses } = require('./command-intent');
 const { patientOf, addPlacement, accessRemovals, reconcileAccess, needsAccess } = require('./vascular-access');
 const { sceneAuthorityIssues } = require('./scene-authority');
 const { SHOCK_PROC_IDS } = require('./shock');
@@ -375,11 +376,21 @@ const BACKUP_REQUEST_RE = /\b(?:(?:call(?:ing)?|send|request(?:ing)?|get\s+me|di
 // order or drops [LOADING] (observed: "move the patient to the ambulance"
 // registered as packaging, loading never fired, the destination panel never
 // appeared) — this drives loading deterministically so the panel always fires.
-const LOAD_REQUEST_RE = /\b(?:(?:load|get|bring|take|put|wheel|roll|move)\s+(?:up\s+)?(?:him|her|them|'?em|the\s+(?:patient|kid|child|boy|girl|man|woman|pt|stretcher|cot))\s+(?:up\s+)?(?:in|into|in\s?to|to|on|onto|aboard)\s+the\s+(?:ambulance|rig|truck|unit|bus|van|medic|wagon|back)|load\s+(?:him|her|them|'?em|the\s+(?:patient|kid|child|boy|girl|man|woman|pt))\s+up|load\s+and\s+go|scoop\s+and\s+(?:run|go)|package\s+and\s+(?:move|load|go))\b/i;
+const LOAD_REQUEST_RE = /\b(?:(?:load|get|bring|take|put|wheel|roll|move)\s+(?:up\s+)?(?:him|her|them|'?em|(?:the\s+)?(?:patient|kid|child|boy|girl|man|woman|pt|stretcher|cot))\s+(?:up\s+)?(?:in|into|in\s?to|to|on|onto|aboard)\s+(?:(?:the|our)\s+)?(?:ambulance|rig|truck|unit|bus|van|medic|ambo|box|ra|rescue|wagon|back)|load\s+(?:him|her|them|'?em|(?:the\s+)?(?:patient|kid|child|boy|girl|man|woman|pt))(?!\w|\s+(?:records?|charts?|files?|data)\b)(?:\s+up)?|load\s+(?:and|&)\s+go|scoop\s+(?:and|&)\s+(?:run|go)|package\s+(?:and|&)\s+(?:move|load|go))\b/i;
 
 // Interrogative / hypothetical framing — don't force a load on a question
 // ("should we load him up?", "are we ready to move to the rig?").
 const LOAD_QUESTION_RE = /\b(?:should|shall|can|could|are|is|ready|when|do)\s+(?:we|i|you|he|she|they|it)\b/i;
+// Preserve loading idioms across the command parser's conjunction boundaries.
+// Check questions per clause so an unrelated question cannot cancel a load order.
+function patientLoadingOrdered(text) {
+  const commands = String(text).replace(/\b(load and go|scoop and (?:run|go)|package and (?:move|load|go))\b/gi,
+    match => match.replace(/ and /i, ' & '));
+  return commandClauses(commands).some(clause => LOAD_REQUEST_RE.test(clause.text)
+    && !LOAD_QUESTION_RE.test(clause.text)
+    && !/\b(?:after|once|will|we['’]ll|I['’]ll)\b/i.test(clause.text));
+}
+
 const REROUTE_RE = /\b(?:divert|redirect|reroute|switch|change|transport|drive|go|head|depart|take)\b/i;
 const STOP_TRANSPORT_RE = /\b(?:pull over|park (?:the )?(?:rig|ambulance|unit)|stop (?:the )?(?:rig|ambulance|unit|driving|transport))\b/i;
 
@@ -507,6 +518,17 @@ function buildTurnContextFlags(seed, baseFlags, lastVitals, userText, moving = f
   };
 }
 
+// Only clinical state belongs in a checkpoint. Ownership, operation results,
+// rewards and the rollback allowance must never travel backwards with a turn.
+const TURN_STATE_FIELDS = [
+  'seed', 'messages', 'sceneMinute', 'closed', 'contextFlags', 'lastVitals',
+  'patientFocus', 'patientRecords', 'patientVitals', 'turns', 'backupStatus',
+  'demoSource', 'secondPatientFound', 'backupArrivalMinute', 'crewStatus',
+  'moving', 'transportEtaMin', 'transportDest', 'transportPosition',
+  'departSceneMinute', 'access', 'wounds', 'lastReplyHadTime', 'hasLoaded',
+  'incident', 'arrivedAtHospital', 'patientOutcome',
+];
+
 class Session {
   constructor(seed, sessionId = null) {
     this.seed = seed;
@@ -522,6 +544,9 @@ class Session {
     this.patientRecords = initialPatientRecords(seed);
     this.patientVitals = {};      // per-patient snapshots, including persistent probe state
     this.turns = [];
+    this.rollbackHistory = [];
+    this.rollbackUsed = 0;
+    this.turnRevision = 0;
     this.backupStatus = null;        // { status, eta } from [BACKUP:] tag
     this.demoSource = null;          // who obtained demographics ([DEMO:] tag)
     this.secondPatientFound = false; // second patient confirmed ([SECOND_PATIENT] tag)
@@ -632,12 +657,16 @@ class Session {
     return result;
   }
 
+  resolveCareOrder(text) {
+    return resolveIVClarification(normalizeDictatedEquipment(text), this.turns, this.patientFocus?.id || 'patient_1');
+  }
+
   ongoingCareFor(text) {
     return ongoingCareFor(this.turns, text, this.patientFocus?.id, this.patientRecords);
   }
 
   async prepareShockTurn(userText, overrides, signal, timedElapsedMs) {
-    userText = splitCareCheckpoint(userText).now;
+    userText = this.resolveCareOrder(splitCareCheckpoint(userText).now);
     if (this.closed || isDebriefTrigger(userText)) return null;
     // Stage the whole set on a draft. Wound attempts mutate their own ledger.
     const draft = Object.assign(Object.create(Object.getPrototypeOf(this)), structuredClone(this));
@@ -667,7 +696,7 @@ class Session {
     const detection = (reportMode || skipMode)
       ? { rolls: [], suppressed: [] }
       : detectWithConfirmation(userText, rollContext, this.seed.difficulty, procOverrides, {
-        access: this.access, ongoingCare: this.ongoingCareFor(userText),
+        access: this.access, turns: this.turns, ongoingCare: this.ongoingCareFor(userText),
         focus: this.patientFocus?.id || 'patient_1', records: this.patientRecords,
       });
     const rolls = detection.rolls;
@@ -687,6 +716,8 @@ class Session {
    */
   async send(userText, reportMode = false, skipMode = null, procOverrides = {}, options = {}) {
     options.signal?.throwIfAborted();
+    const checkpoint = this.turns.length && !this.closed && this.rollbackUsed < 2
+      ? structuredClone(Object.fromEntries(TURN_STATE_FIELDS.map(key => [key, this[key]]))) : null;
     // Mutate a private draft. Failed/cancelled calls cannot leave phantom
     // messages, arrivals, backup requests, dice events, or clock changes.
     const draft = Object.assign(Object.create(Object.getPrototypeOf(this)), structuredClone(this));
@@ -695,8 +726,34 @@ class Session {
     // Rummaging can finish while a clinical draft awaits the model. It has
     // independent state and rewards, so never replace it with an older draft.
     delete draft.glovebox;
+    if (draft.turns.length > this.turns.length) {
+      draft.turnRevision = this.turnRevision + 1;
+      if (checkpoint) draft.rollbackHistory.push(checkpoint);
+      draft.rollbackHistory = draft.closed ? [] : draft.rollbackHistory.slice(-(2 - draft.rollbackUsed));
+    }
     Object.assign(this, draft);
     return result;
+  }
+
+  rollbackStatus() {
+    return { remaining: Math.max(0, 2 - this.rollbackUsed),
+      available: !this.closed && this.rollbackUsed < 2 && this.rollbackHistory.length > 0,
+      revision: this.turnRevision };
+  }
+
+  rollbackTurn(expectedRevision) {
+    if (expectedRevision !== this.turnRevision) {
+      throw operationError('rollback_stale', 'The call has changed. Resume it again before rolling back.');
+    }
+    if (!this.rollbackStatus().available) {
+      throw operationError('rollback_unavailable', this.closed ? 'Completed calls cannot be rolled back.'
+        : this.rollbackUsed >= 2 ? 'Both rollback strikes have been used for this call.' : 'There is no player turn to roll back.');
+    }
+    const order = this.turns.at(-1).user;
+    Object.assign(this, structuredClone(this.rollbackHistory.pop()));
+    this.rollbackUsed += 1;
+    this.turnRevision += 1;
+    return order;
   }
 
   async _send(userText, reportMode, skipMode, procOverrides, options) {
@@ -708,7 +765,7 @@ class Session {
     else if (!skipMode) skipMode = typedTransportSkip(this, userText);
     const originalOrder = userText;
     const checkpoint = reportMode || skipMode ? { now: userText, pending: '' } : splitCareCheckpoint(userText);
-    userText = checkpoint.now;
+    userText = reportMode || skipMode ? checkpoint.now : this.resolveCareOrder(checkpoint.now);
     const wasArrived = this.arrivedAtHospital;
     const wantsHandoff = ordered(userText, /\btransfer(?:red|ring)? (?:of )?care\b|^\(?handoff\)?$/i);
     if (wantsHandoff && this.transportDest && !wasArrived && (!this.incident || this.incident.resolved)) {
@@ -756,6 +813,11 @@ class Session {
     // Inject all real roll results into the user message so Claude knows every outcome.
     // Claude must NOT generate its own [ROLL:] notation — only narrate consequences.
     let messageText = userText;
+    if (rolls.some(r => r.procedure_id === 'peripheral_iv')) {
+      messageText += '\n\n[SYSTEM NOTE: IV is a complete placement order. Routine arm selection has been resolved by the server. Perform each labeled attempt now and narrate its injected outcome. Do not ask left or right, wait for site confirmation, or make an additional attempt after a failure. Hold only for a specific clinical contraindication or unavailable clinician/equipment and explain why.]';
+    }
+    const ivSiteNotes = suppressed.filter(item => item.iv_site);
+    if (ivSiteNotes.length) messageText += '\n\n[SYSTEM NOTE: ' + ivSiteNotes.map(item => item.reason).join(' ') + ']';
     if (!reportMode && !skipMode) {
       const plannedAccess = reconcileAccess(this.access, rolls,
         accessRemovals(userText, this.patientFocus?.id || 'patient_1', this.patientRecords));
@@ -804,7 +866,7 @@ class Session {
     // The confirm panel surfaces this as a LOAD PATIENT ✓/✗ row (key 'load_patient|');
     // a player ✗ turns the load off for the turn.
     const loadOrdered = !reportMode && !skipMode && !this.hasLoaded && !this.moving
-      && ordered(userText, LOAD_REQUEST_RE) && !LOAD_QUESTION_RE.test(userText);
+      && patientLoadingOrdered(userText);
     const loadDenied = loadOrdered && (procOverrides.deny || []).includes('load_patient|');
     const wantsLoad = loadOrdered && !loadDenied;
     // In report mode, tell Claude this is a report/handoff turn — no procedure rolls.
@@ -1036,7 +1098,7 @@ class Session {
     for (const item of unavailable) {
       messageText += `\n\n[SYSTEM NOTE: ${item.procedure_id} CANNOT be performed: ${item.reason} No roll occurred. Explain the unavailable equipment briefly; do not place electrodes, acquire a tracing, file a printout, or invent an equipped crew.]`;
     }
-    const plainSuppressed     = suppressed.filter(s => !s.precharge && !s.unavailable && !s.held);
+    const plainSuppressed     = suppressed.filter(s => !s.precharge && !s.unavailable && !s.held && !s.iv_site);
     for (const held of suppressed.filter(s => s.held)) {
       messageText += `\n\n[SYSTEM NOTE: ${held.reason} Leave this medication unadministered. No medication roll occurred for this order.]`;
     }
@@ -1153,6 +1215,7 @@ class Session {
           && /\b(?:handoff (?:is )?complete|(?:accepts?|accepted|completes?|completed) (?:the )?(?:handoff|transfer of care)|(?:the )?(?:receiving|hospital|ED) team takes over care)\b/i.test(visibleDraft.replace(/\[[^\]]*\]/g, ''))) {
         issues.push('The provider has not given a hospital handoff. Keep care with the crew and return control to the provider.');
       }
+      issues.push(...ivNarrationIssues(text, checked.rolls));
       return issues;
     };
     const repairTransport = (text, issues) => sendTurn(this.systemPrompt, [...this.messages,
@@ -1737,4 +1800,5 @@ module.exports = {
   buildTurnContextFlags,
   LOAD_REQUEST_RE,
   LOAD_QUESTION_RE,
+  patientLoadingOrdered,
 };

@@ -4,6 +4,7 @@ const { INTERVENTIONS, SPLINT_SITES } = require('../data/interventions');
 const { parseActions: hemorrhageActions, nonWoundCare } = require('./hemorrhage');
 const { actionClause, SITE_PROCEDURES, procedureTargets, rollEntry } = require('./procedure-targets');
 const { medicationPresentationAt } = require('./medication-route');
+const { bareIVOrder, resolveIVTargets } = require('./iv-orders');
 const { unavailableProcedure } = require('./equipment');
 const { SHOCK_PROC_IDS } = require('./shock');
 const { patientResolver } = require('./patient-records');
@@ -194,6 +195,23 @@ function fuzzyThreshold(len) {
   return len < 5 ? 0 : 1;
 }
 
+// Dictation can split a device name into ordinary words. Limit corrections to
+// known equipment and leave literal eye-care instructions alone.
+function normalizeDictatedEquipment(text) {
+  return text.replace(/\b(?:eye[ -]?gel|i gel)\b/gi, (match, offset) => {
+    const before = text.slice(0, offset).split(/[.;!?\n]/).at(-1);
+    const after = text.slice(offset + match.length).split(/[.;!?\n]/)[0];
+    if (/\b(?:eyes?|eyelids?|ocular|ophthalmic|cornea\w*|lubricat\w*|ointment|conjunctiv\w*)\b/i.test(before + ' ' + after)) return match;
+    if ((!before.trim() && !after.trim())
+        || /\b(?:place|insert|drop|use|attempt|retry|size|airway|keep|remove|swap|exchange|replace|throw in|put in|put|placing|inserting)\b/i.test(before)
+        || /^\s+(?:airway|size\b)/i.test(after)) return 'igel';
+    return match;
+  }).replace(/\b(?:b v m|o p a|n p a|l m a|s g a|c p r|e k g|e c g)\b/gi,
+    letters => letters.replaceAll(' ', '').toUpperCase())
+    .replace(/\be t tube\b/gi, 'ET tube')
+    .replace(/\b(?:see|c)[ -]pap\b/gi, 'CPAP');
+}
+
 /**
  * Replace individual misspelled tokens in `text` with their closest known
  * synonym. Only substitutes if the best match is within threshold AND the
@@ -202,7 +220,7 @@ function fuzzyThreshold(len) {
 function normalizeForDetection(text) {
   // Narrow keyboard-neighbor typo from a reported retry; do not fuzzy-correct
   // arbitrary short words or reinterpret unrelated semicolon-separated orders.
-  return text.replace(/\b(12|twelve)([\s\-\u2010-\u2014]*);ead\b/gi, '$1$2lead')
+  return normalizeDictatedEquipment(text).replace(/\b(12|twelve)([\s\-\u2010-\u2014]*);ead\b/gi, '$1$2lead')
     // The period in this common abbreviation is not a sentence boundary.
     .replace(/\bbilat\.(?=\s|$)/gi, 'bilat')
     .replace(/\b[a-zA-Z]{5,}\b/g, token => {
@@ -813,6 +831,9 @@ function detectAllProcedures(userText, patients = {}) {
     // so an order on a different sentence isn't accidentally suppressed.
     // ("Morphine 4mg. No intubation needed yet." → morphine fires, intubation does not.)
     const negated = isNegated(context, bestMatchIndex);
+    const bareIVMention = bestMatch.proc.id === 'peripheral_iv' && bestMatch.key === 'iv'
+      && (context[sentenceBounds(context, bestMatchIndex)[1]] === '?'
+        || !bareIVOrder(actionClause(context, bestMatchIndex, bestMatch.matchLen)));
 
     // Conditional/hedge guard: "if respiratory depression, give narcan",
     // "IV or IO if needed", "consider sedation" — contingent, not a committed
@@ -849,7 +870,7 @@ function detectAllProcedures(userText, patients = {}) {
     remaining = remaining.slice(0, bestMatchIndex) + ' '.repeat(bestMatch.matchLen)
       + remaining.slice(bestMatchIndex + bestMatch.matchLen);
 
-    if (!negated && !conditional && !routeQual && !stagingPost && !isTreatmentAssessment(context, bestMatchIndex, bestMatch.matchLen, bestMatch.proc, bestMatch.key) && !isPastContext(context, bestMatchIndex)) {
+    if (!bareIVMention && !negated && !conditional && !routeQual && !stagingPost && !isTreatmentAssessment(context, bestMatchIndex, bestMatch.matchLen, bestMatch.proc, bestMatch.key) && !isPastContext(context, bestMatchIndex)) {
       for (const proc of bestMatch.ecgProcedures || [bestMatch.proc]) {
         const patient = resolvePatient(bestMatchIndex);
         if (usedProcIds.has(`${patient}|${proc.id}`)) continue;
@@ -1034,7 +1055,7 @@ function detectWithConfirmation(userText, contextFlags = {}, difficulty = 'NORMA
         outcome: 'SUCCESS', no_roll: true, dc: null, roll: null, orderIndex: entry.orderIndex });
       continue;
     }
-    const patient = ongoing?.patient || shock.focus || 'patient_1';
+    const patient = ongoing?.patient || entry.patient || shock.focus || 'patient_1';
     const vascular = shock.access && needsAccess(entry);
     const route = ['IV', 'IO'].includes(entry.administration_route) ? entry.administration_route : null;
     const line = vascular ? bestAccess(stagedAccess, patient, route, entry.access_target) : null;
@@ -1044,7 +1065,10 @@ function detectWithConfirmation(userText, contextFlags = {}, difficulty = 'NORMA
     }
     const suction_assisted = proc.id === 'intubation'
       && suctionEntries.some(suction => ongoingByEntry.get(suction)?.patient === ongoing?.patient);
-    const results = rollEntry(entry, { ...contextFlags, suction_assisted }, difficulty, rollProcedure);
+    const resolved = resolveIVTargets(entry, userText, stagedAccess, shock.turns || []);
+    if (resolved.reason) suppressed.push({ procedure_id: proc.id, patient, matchedKey, iv_site: true, reason: resolved.reason });
+    if (!resolved.entry) continue;
+    const results = rollEntry(resolved.entry, { ...contextFlags, suction_assisted }, difficulty, rollProcedure);
     for (const result of results) addPlacement(stagedAccess, { ...result, patient });
     const result = results[0];
     if (proc.id === 'medication_push' && matchedKey) {
@@ -1058,7 +1082,7 @@ function detectWithConfirmation(userText, contextFlags = {}, difficulty = 'NORMA
       if (entry.vascular_required) result.vascular_required = true;
     }
     rolls.push(...results.map(result => ({ ...result, orderIndex: entry.orderIndex,
-      ...(ongoing ? { patient } : {}), ...(line ? { access_route: line.kind } : {}) })));
+      ...((ongoing || proc.id === 'peripheral_iv') ? { patient } : {}), ...(line ? { access_route: line.kind } : {}) })));
   }
   return { rolls, suppressed };
 }
@@ -1067,4 +1091,4 @@ function getProcedure(id) {
   return INTERVENTIONS.find(p => p.id === id) || null;
 }
 
-module.exports = { detectProcedure, detectAllProcedures, rollProcedure, detectAndRoll, detectAllAndRoll, detectWithConfirmation, splitCareCheckpoint, getProcedure, calcOutcome, rollD20, normalizeForDetection, PRECHARGE_RE };
+module.exports = { detectProcedure, detectAllProcedures, rollProcedure, detectAndRoll, detectAllAndRoll, detectWithConfirmation, splitCareCheckpoint, getProcedure, calcOutcome, rollD20, normalizeDictatedEquipment, normalizeForDetection, PRECHARGE_RE };

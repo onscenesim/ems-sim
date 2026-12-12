@@ -147,7 +147,7 @@ function timedClient(handler, enabled = true) {
   let now = 0;
   const timer = new TurnTimer(() => now), requests = [];
   const c = vm.createContext({
-    window: {}, document: { getElementById: () => null }, sessionId: 'timed-test', sendingTurn: false,
+    window: {}, document: { getElementById: () => null }, sessionId: 'timed-test', sendingTurn: false, rollbackBusy: false, pendingRollback: null, rollbackState: {}, updateRollbackBtn() {},
     timedModeActive: enabled, timedTurnNumber: 1, turnTimer: timer, retryTurn: null, reportMode: false,
     isClosed: false, userInput: { value: '' }, localTranscript: { meta: {}, turns: [{}] },
     notebookPatients: [], focusedPatientId: null, hasPlayedLoading: false, hasAnimatedDeparture: false,

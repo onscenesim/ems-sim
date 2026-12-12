@@ -12,7 +12,8 @@ class OperationQueue {
     this.entries = new Map(saved.map(e => [e.id, {
       ...e, promise: Promise.resolve(e.result),
       error: e.status === 'cancelled'
-        ? operationError('operation_cancelled', 'Cancelled. No changes were saved.') : null,
+        ? operationError('operation_cancelled', 'Cancelled. No changes were saved.')
+        : e.status === 'invalidated' ? operationError('operation_rolled_back', 'The call was rolled back. Submit your action again.') : null,
     } ]));
     this.tail = Promise.resolve();
   }
@@ -61,8 +62,18 @@ class OperationQueue {
   }
 
   snapshot() {
-    return [...this.entries.values()].filter(e => e.status === 'completed' || e.status === 'cancelled')
+    return [...this.entries.values()].filter(e => ['completed', 'cancelled', 'invalidated'].includes(e.status))
       .map(({ id, fingerprint, status, result }) => ({ id, fingerprint, status, result }));
+  }
+
+  invalidateTurns() {
+    for (const entry of this.entries.values()) {
+      if (entry.status !== 'completed' || !entry.fingerprint?.startsWith('{')) continue;
+      if (!Object.hasOwn(JSON.parse(entry.fingerprint), 'message')) continue;
+      entry.status = 'invalidated';
+      entry.result = null;
+      entry.error = operationError('operation_rolled_back', 'The call was rolled back. Submit your action again.');
+    }
   }
 }
 

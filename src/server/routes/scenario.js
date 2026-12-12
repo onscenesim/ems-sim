@@ -17,11 +17,10 @@ const { CREW } = require('../../data/crew');
 const { REGIONS } = require('../../data/regions');
 const { DIFFICULTY_POOL } = require('../../data/config');
 const { PLAYER_SELECTABLE_CATEGORIES, isMultiPatientSeed } = require('../../engine/roller');
-const { ordered } = require('../../engine/command-intent');
 const { detectAllProcedures, splitCareCheckpoint } = require('../../engine/dice');
 const { SHOCK_PROC_IDS, resolveShock } = require('../../engine/shock');
 const { hasCardiacMonitor, unavailableProcedure } = require('../../engine/equipment');
-const { LOAD_REQUEST_RE, LOAD_QUESTION_RE } = require('../../engine/session');
+const { LOAD_REQUEST_RE, patientLoadingOrdered } = require('../../engine/session');
 const { typedTransportSkip, departureConfirmation } = require('../../engine/transport');
 const { revealedCatastrophe } = require('../../engine/catastrophes');
 
@@ -80,6 +79,9 @@ function buildSnapshot(id, session, { userId, tier, meta, crew }) {
     sceneMinute: session.sceneMinute,
     closed:      session.closed,
     turns:       session.turns,
+    rollbackHistory: session.rollbackHistory,
+    rollbackUsed: session.rollbackUsed,
+    turnRevision: session.turnRevision,
     hasLoaded:   session.hasLoaded,
     moving:      session.moving,
     incident: session.incident,
@@ -288,6 +290,8 @@ function persistSession(id, session) {
     patientFocus: session.patientFocus, patientVitals: session.patientVitals,
     patientRecords: session.patientRecords,
     sceneMinute: session.sceneMinute, closed: session.closed, turns: session.turns,
+    rollbackHistory: session.rollbackHistory, rollbackUsed: session.rollbackUsed,
+    turnRevision: session.turnRevision,
     hasLoaded: session.hasLoaded, moving: session.moving,
     incident: session.incident,
     arrivedAtHospital: session.arrivedAtHospital,
@@ -366,6 +370,41 @@ router.post('/:id/operations/:operationId/cancel', async (req, res) => {
 // GET /api/scenario/resume
 // Returns the saved session for the browser's ems_sid cookie, if any.
 // ---------------------------------------------------------------------------
+function resumeView(snapshot, session) {
+  return {
+    session_id:   session.sessionId,
+    timed_mode: snapshot.seed.timed_mode === true,
+    savedAt:      snapshot.savedAt     || null,
+    meta:         { ...snapshot.meta, instructor_mode: !!snapshot.seed.instructor_mode, hide_debrief: !!snapshot.seed.hide_debrief },
+    debriefText: snapshot.debriefText ? reviewText(snapshot) : null,
+    learningReview: snapshot.closed ? currentLearningReview(snapshot) : null,
+    patientOutcome: snapshot.patientOutcome || null,
+    crew:         snapshot.crew,
+    tier:         snapshot.tier,
+    turns:        snapshot.turns       || [],
+    lastVitals:   snapshot.lastVitals  || null,
+    patient_focus: snapshot.patientFocus || null,
+    patients: snapshot.patientRecords || initialPatientRecords(snapshot.seed, snapshot.demo_source),
+    sceneMinute:  snapshot.sceneMinute || 0,
+    closed:       snapshot.closed      || false,
+    completionXP: snapshot.closed ? (CALL_XP[snapshot.seed?.difficulty] || CALL_XP.NORMAL) : 0,
+    progressScope: snapshot.playerId ? 'player' : 'guest',
+    debriefed:    snapshot.debriefed   || false,
+    hasLoaded:    snapshot.hasLoaded   || false,
+    catastrophe:  revealedCatastrophe(session),
+    moving:       snapshot.moving      || false,
+    arrivedAtHospital: snapshot.arrivedAtHospital || false,
+    multi_patient:  snapshot.meta ? (snapshot.meta.multi_patient || false) : false,
+    demo_source:    snapshot.demo_source   || null,
+    second_patient: snapshot.second_patient || false,
+    backup:         snapshot.backupStatus  || null,
+    crewStatus:     snapshot.crewStatus    || null,
+    transportDest:  snapshot.transportDest || null,
+    transport:      session.transportStatus(),
+    rollback: session.rollbackStatus(),
+  };
+}
+
 router.get('/resume', (req, res) => {
   const sid = getCookie(req, COOKIE_NAME);
   if (!sid) return res.json({ session: null });
@@ -390,39 +429,28 @@ router.get('/resume', (req, res) => {
   // Restore in-memory session if server was restarted
   if (!getSession(sid)) restoreSession(snapshot);
 
-  return res.json({
-    session: {
-      session_id:   sid,
-      timed_mode: snapshot.seed.timed_mode === true,
-      savedAt:      snapshot.savedAt     || null,
-      meta:         { ...snapshot.meta, instructor_mode: !!snapshot.seed.instructor_mode, hide_debrief: !!snapshot.seed.hide_debrief },
-      debriefText: snapshot.debriefText ? reviewText(snapshot) : null,
-      learningReview: snapshot.closed ? currentLearningReview(snapshot) : null,
-      patientOutcome: snapshot.patientOutcome || null,
-      crew:         snapshot.crew,
-      tier:         snapshot.tier,
-      turns:        snapshot.turns       || [],
-      lastVitals:   snapshot.lastVitals  || null,
-      patient_focus: snapshot.patientFocus || null,
-      patients: snapshot.patientRecords || initialPatientRecords(snapshot.seed, snapshot.demo_source),
-      sceneMinute:  snapshot.sceneMinute || 0,
-      closed:       snapshot.closed      || false,
-      completionXP: snapshot.closed ? (CALL_XP[snapshot.seed?.difficulty] || CALL_XP.NORMAL) : 0,
-      progressScope: snapshot.playerId ? 'player' : 'guest',
-      debriefed:    snapshot.debriefed   || false,
-      hasLoaded:    snapshot.hasLoaded   || false,
-      catastrophe:  revealedCatastrophe(getSession(sid)),
-      moving:       snapshot.moving      || false,
-      arrivedAtHospital: snapshot.arrivedAtHospital || false,
-      multi_patient:  snapshot.meta ? (snapshot.meta.multi_patient || false) : false,
-      demo_source:    snapshot.demo_source   || null,
-      second_patient: snapshot.second_patient || false,
-      backup:         snapshot.backupStatus  || null,
-      crewStatus:     snapshot.crewStatus    || null,
-      transportDest:  snapshot.transportDest || null,
-      transport:      getSession(sid).transportStatus(),
-    },
-  });
+  return res.json({ session: resumeView(snapshot, getSession(sid)) });
+});
+
+// Roll back through the same queue as turns, with an exact revision guard.
+router.post('/:id/rollback', async (req, res) => {
+  const session = ownedSession(req, res);
+  if (!session) return;
+  const { operation_id, revision } = req.body;
+  if (!validOperationId(operation_id) || !Number.isSafeInteger(revision) || revision < 0) {
+    return res.status(400).json({ error: 'invalid_rollback', message: 'A unique operation_id and current revision are required.' });
+  }
+  try {
+    const payload = await operationsFor(session).run(operation_id, `rollback:${revision}`, signal => {
+      signal.throwIfAborted();
+      const undone_order = session.rollbackTurn(revision);
+      operationsFor(session).invalidateTurns();
+      persistSession(req.params.id, session);
+      return { operation_id, undone_order, session: resumeView(persistence.load(req.params.id), session) };
+    });
+    persistSession(req.params.id, session);
+    return res.json(payload);
+  } catch (err) { return sendOperationError(res, err); }
 });
 
 // ---------------------------------------------------------------------------
@@ -523,6 +551,7 @@ router.post('/new', async (req, res) => {
 
     return res.json({
       session_id:          id,
+      rollback: session.rollbackStatus(),
       timed_mode: seed.timed_mode === true,
       instructor_mode: !!seed.instructor_mode, hide_debrief: !!seed.hide_debrief,
       scenario_id:         seed.scenario_id,
@@ -593,7 +622,7 @@ router.post('/:id/turn', async (req, res) => {
   // No clock or clinical state change. Unfamiliar wound-care wording may use
   // the constrained interpretation pass before presenting confirmation.
   if (!skipMode && report_mode !== true && !typedTransportSkip(session, message) && procs_resolved !== true) {
-    const msg = splitCareCheckpoint(message.trim()).now;
+    const msg = session.resolveCareOrder(splitCareCheckpoint(message.trim()).now);
     const managedWounds = session.wounds?.length > 0;
     const ongoingCare = session.ongoingCareFor(msg);
     const items = detectAllProcedures(msg, { focus: session.patientFocus?.id, records: session.patientRecords })
@@ -619,7 +648,7 @@ router.post('/:id/turn', async (req, res) => {
     // dice skill: surface a LOAD PATIENT row whenever the wording orders the
     // patient into the rig and the unit isn't already loaded or moving. The key
     // 'load_patient|' round-trips through proc_allow/proc_deny like any other.
-    if (ordered(msg, LOAD_REQUEST_RE) && !LOAD_QUESTION_RE.test(msg) && !session.hasLoaded && !session.moving) {
+    if (patientLoadingOrdered(msg) && !session.hasLoaded && !session.moving) {
       items.push({
         key:          'load_patient|',
         procedure_id: 'load_patient',
@@ -655,7 +684,7 @@ router.post('/:id/turn', async (req, res) => {
         const care = await session.prepareShockTurn(turnRequest.message, overrides, signal, turnRequest.timed_elapsed_ms);
         signal.throwIfAborted();
         if (!care?.rolls.some(isShock)) return null;
-        return { care, turnCount: session.turns.length,
+        return { care, turnCount: session.turns.length, revision: session.turnRevision,
           moving: session.moving, patient_focus: session.patientFocus, patients: session.patientRecords };
       });
       if (prepared) {
@@ -671,7 +700,7 @@ router.post('/:id/turn', async (req, res) => {
       const prepared = preparation?.result;
       let preparedCare;
       if (shock_sync !== undefined || prepared?.care) {
-        if (!prepared?.care || preparation.fingerprint !== prepareFingerprint || prepared.turnCount !== session.turns.length
+        if (!prepared?.care || preparation.fingerprint !== prepareFingerprint || prepared.turnCount !== session.turns.length || prepared.revision !== session.turnRevision
             || !Array.isArray(shock_sync) || shock_sync.length !== prepared.care.rolls.filter(isShock).length
             || !shock_sync.every(value => typeof value === 'boolean')) {
           throw operationError('shock_not_prepared', 'This shock order is no longer pending. Submit it again.');
@@ -689,6 +718,7 @@ router.post('/:id/turn', async (req, res) => {
 
       return {
         operation_id,
+        rollback: session.rollbackStatus(),
         reply:          result.reply,
         loading:        result.loading  || false,
         catastrophe:    revealedCatastrophe(session),

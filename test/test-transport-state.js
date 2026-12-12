@@ -12,7 +12,7 @@ let drafts = [], requests = [];
 require.cache[require.resolve('../src/engine/api')] = { exports: {
   sendTurn: async (_system, messages) => {
     requests.push(structuredClone(messages));
-    assert.ok(drafts.length, 'Unexpected extra model request');
+    assert.ok(drafts.length, 'Unexpected extra model request: ' + messages.at(-1).content);
     return drafts.shift();
   }, sendDebrief: async () => '',
 } };
@@ -59,6 +59,84 @@ function loadedScene(difficulty = 'NORMAL') {
   drafts = []; requests = [];
   return s;
 }
+
+test('plain patient-loading orders load without model tags and permit the next departure', async () => {
+  const { patientLoadingOrdered } = require('../src/engine/session');
+  for (const order of [
+    ...['ambulance', 'medic', 'ambo', 'box', 'RA', 'van', 'Rescue', 'rig', 'bus', 'unit'].flatMap(vehicle => [
+      `Load patient into ${vehicle}.`, `Move the patient to the ${vehicle}.`,
+    ]), 'Load the patient.', 'Load patient.', 'Load her.',
+    'Load him up.', 'Move patient to ambulance.', 'Get them in our rig.',
+    'Load and go.', 'Scoop and run.', 'Package and move.',
+    'Is the monitor ready? Load the patient into the ambulance.',
+  ]) {
+    assert.equal(patientLoadingOrdered(order), true, order);
+    const s = loadedScene(); s.hasLoaded = false;
+    // Deliberately omit LOADING: the ordered action must still commit loading.
+    const loadAndGo = /^(?:Load and go|Scoop and run)/i.test(order);
+    drafts = [scene(loadAndGo ? 'The patient is secured inside and the ambulance departs toward Lakeview Community Hospital.' : 'The patient is secured inside the parked ambulance.', 7.5, loadAndGo ? '[EN_ROUTE:nearest]' : '', loadAndGo ? 'driving' : 'on_scene')];
+    const loaded = await s.send(order);
+    assert.equal(loaded.loading, true, order);
+    assert.equal(s.hasLoaded, true, order);
+    assert.equal(s.moving, loadAndGo, order);
+    if (loadAndGo) continue;
+    assert.match(requests[0].at(-1).content, /LOAD THE PATIENT NOW/);
+    drafts = [scene('The ambulance departs toward University Medical Center.', 8, '[EN_ROUTE:major]', 'driving')];
+    const departed = await s.send('Go to University.');
+    assert.equal(departed.enRoute, true, order);
+    assert.equal(s.moving, true, order);
+    assert.equal(s.transportDest, 'major', order);
+  }
+});
+
+test('mentions, questions, future plans and medication/equipment loading do not load patients', async () => {
+  const { patientLoadingOrdered } = require('../src/engine/session');
+  for (const order of [
+    'Should we load patient into ambulance?', 'Can we load the patient',
+    'Do not load the patient.', 'If she agrees, load the patient.',
+    'After the IV we will load the patient.', "After the IV we'll load the patient.",
+    'We already loaded the patient.', 'The patient says "load the patient".',
+    'Package the patient.', 'Give a loading dose of amiodarone.',
+    'Load the monitor.', 'Load patient records.', 'Load the patient chart.',
+  ]) {
+    assert.equal(patientLoadingOrdered(order), false, order);
+    const s = loadedScene(); s.hasLoaded = false;
+    drafts = [scene('The crew remains on scene.', 6)];
+    const result = await s.send(order);
+    assert.equal(result.loading, false, order);
+    assert.equal(s.hasLoaded, false, order);
+    assert.doesNotMatch(requests[0].at(-1).content, /LOAD THE PATIENT NOW/);
+  }
+});
+
+test('the real loading confirmation commits the confirmed order once and honors crossing it off', async () => {
+  for (const proceed of [true, false]) {
+    const id = randomUUID(), ownerId = 'loading-confirmation-owner';
+    const initial = loadedScene(); initial.hasLoaded = false;
+    const s = restoreSession({ ...structuredClone(initial), id, ownerId });
+    const handler = router.stack.find(entry => entry.route?.path === '/:id/turn').route.stack[0].handle;
+    async function turn(body) {
+      let payload;
+      await handler({ params: { id }, headers: { cookie: `ems_owner=${ownerId}` }, body },
+        { status() { return this; }, json(value) { payload = value; return this; } });
+      return payload;
+    }
+    const body = { message: 'Load patient into ambulance.', operation_id: randomUUID() };
+    const proposed = await turn(body);
+    assert.deepEqual(proposed.needs_confirmation.map(row => row.key), ['load_patient|']);
+    assert.equal(s.hasLoaded, false);
+    assert.equal(requests.length, 0);
+    drafts = [scene(proceed ? 'The crew secures the patient in the parked ambulance.' : 'The patient stays on scene.', 7.5)];
+    const confirmed = { ...body, procs_resolved: true, proc_allow: proceed ? ['load_patient|'] : [], proc_deny: proceed ? [] : ['load_patient|'] };
+    const result = await turn(confirmed);
+    assert.equal(result.loading, proceed);
+    assert.equal(s.hasLoaded, proceed);
+    assert.equal(s.moving, false);
+    assert.deepEqual(await turn(confirmed), result, 'a retry cannot load twice');
+    assert.equal(s.turns.length, 2);
+    deleteSession(id);
+  }
+});
 
 test('hospital arrival requires arrival language or an actual hospital location', () => {
   const seed = loadedScene().seed;

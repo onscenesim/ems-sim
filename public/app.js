@@ -406,6 +406,11 @@ const soundToggleBtn = document.getElementById('sound-toggle');
 const incidentAssignedSoundToggle = document.getElementById('incident-assigned-sound-toggle');
 const reportBtn    = document.getElementById('report-btn');
 const skipBtn      = document.getElementById('skip-btn');
+const rollbackBtn = document.getElementById('rollback-btn');
+let rollbackState = { remaining: 2, available: false, revision: 0 };
+let pendingRollback = null;
+let rollbackBusy = false;
+let controlsLoading = false;
 const crewBtn      = document.getElementById('crew-btn');
 const tierMsg      = document.getElementById('tier-msg');
 
@@ -1344,6 +1349,7 @@ async function startScenario(replayOf = null) {
     resetToStart(false);
     resetVitals();
     sessionId      = data.session_id;
+    rollbackState = data.rollback || { remaining: 2, available: false, revision: 0 };
     isClosed       = false;
     waitingDebrief = false;
     currentHospitals = data.hospitals || null;
@@ -1499,7 +1505,7 @@ async function playTurnRolls(rolls, { manualShock = false } = {}) {
 
 async function sendTurn(msg, opts = {}) {
   if (window.EMSTutorial?.active) return window.EMSTutorial.send(msg, opts);
-  if (!sessionId || sendingTurn || document.getElementById('proc-confirm')) return;
+  if (!sessionId || sendingTurn || rollbackBusy || pendingRollback || document.getElementById('proc-confirm')) return;
   if (retryTurn) { msg = retryTurn.msg; opts = retryTurn.opts; }
   sendingTurn = true;
   const timedElapsedMs = timedModeActive ? (opts.timedElapsedMs ?? turnTimer.elapsed()) : undefined;
@@ -1566,6 +1572,7 @@ async function sendTurn(msg, opts = {}) {
       data = await apiOperation(path, body, operationId);
     }
 
+    rollbackState = data.rollback || rollbackState;
     configureAirwayPatient(window.TransportPatient?.patientFor(data, {
       patients: notebookPatients,
       patient_focus: { id: focusedPatientId },
@@ -1714,6 +1721,7 @@ async function sendTurn(msg, opts = {}) {
     }
   } finally {
     sendingTurn = false;
+    updateRollbackBtn();
     if (timedModeActive) {
       if (completed) {
         timedTurnNumber = localTranscript?.turns.length || timedTurnNumber + 1;
@@ -1874,6 +1882,7 @@ function showProcConfirm(msg, opts, items) {
   wrap.appendChild(actions);
 
   output.appendChild(wrap);
+  updateRollbackBtn();
   scrollBottom();
 }
 
@@ -2293,6 +2302,8 @@ function resetToStart(refresh = true) {
   turnTimer.hold();
   renderTurnTimer();
   retryTurn       = null;
+  pendingRollback = null;
+  rollbackState = { remaining: 2, available: false, revision: 0 };
   sessionId       = null;
   isClosed        = false;
   waitingDebrief  = false;
@@ -2357,6 +2368,7 @@ function hideLoadingDots() {
 }
 
 function setLoading(loading) {
+  controlsLoading = loading;
   // While loading, SEND becomes STOP and requests cancellation from the server.
   // (Input stays disabled so the user can't queue a second send mid-flight.)
   sendBtn.disabled   = false;
@@ -2374,7 +2386,56 @@ function setLoading(loading) {
     sendBtn.classList.remove('stop-mode');
   }
   if (!loading) focusActionInput();
+  if (pendingRollback && !loading) { sendBtn.disabled = true; userInput.disabled = true; skipBtn.disabled = true; }
+  updateRollbackBtn();
   monitorView.refresh();
+}
+
+function updateRollbackBtn() {
+  document.getElementById('rollback-controls').hidden = !sessionId || isClosed || !!window.EMSTutorial?.active;
+  document.getElementById('rollback-status').textContent = `${rollbackState.remaining} / 2 strikes left`;
+  rollbackBtn.textContent = pendingRollback ? 'RETRY ROLLBACK' : '↶ ROLLBACK 1 TURN';
+  rollbackBtn.disabled = controlsLoading || rollbackBusy || sendingTurn || !!retryTurn
+    || !!document.getElementById('proc-confirm') || (!pendingRollback && !rollbackState.available);
+}
+
+rollbackBtn.addEventListener('click', () => {
+  if (rollbackBtn.disabled || document.getElementById('proc-confirm')) return;
+  if (pendingRollback) return rollbackLastTurn();
+  showConfirm({
+    title: 'ROLL BACK LAST TURN?',
+    body: `Undo your latest action and its response, rolls, and clock changes. This uses one strike; ${rollbackState.remaining} left for this call. You can then edit and resend the action.`,
+    confirmLabel: 'USE 1 STRIKE',
+    onConfirm: rollbackLastTurn,
+  });
+});
+
+async function rollbackLastTurn() {
+  pendingRollback ||= { id: newOperationId(), revision: rollbackState.revision };
+  rollbackBusy = true;
+  setLoading(true);
+  try {
+    const data = await apiOperation(`/api/scenario/${sessionId}/rollback`,
+      { revision: pendingRollback.revision }, pendingRollback.id);
+    pendingRollback = null;
+    retryTurn = null;
+    stopAllSounds();
+    reportMode = false;
+    updateReportBtn();
+    resetCrewStatus();
+    prevBackupStatus = null;
+    await resumeFromSnapshot(data.session, { rollback: true });
+    userInput.value = data.undone_order || '';
+    print(`[Last turn rolled back. ${rollbackState.remaining} / 2 strikes left. Edit or resend your action.]`, 'system');
+  } catch (err) {
+    if (!['network_error', 'bad_response'].includes(err.code)) pendingRollback = null;
+    print(`[Rollback: ${err.message}]`, 'error');
+    if (pendingRollback) print('[Press RETRY ROLLBACK to recover the result before continuing.]', 'system');
+  } finally {
+    rollbackBusy = false;
+    setLoading(false);
+    focusActionInput();
+  }
 }
 
 function setInputEnabled(enabled) {
@@ -4064,11 +4125,12 @@ function updateResumeTile(snap) {
   tile.onclick = () => resumeFromSnapshot(snap);
 }
 
-async function resumeFromSnapshot(snap) {
-  resetVitals();
+async function resumeFromSnapshot(snap, { rollback = false } = {}) {
+  resetVitals({ preserveNotes: rollback });
   notebookPatients = [];
   notebookPatientId = null;
   sessionId       = snap.session_id;
+  rollbackState = snap.rollback || { remaining: 2, available: false, revision: 0 };
   blackCloud?.restore(sessionId, snap.catastrophe);
   monitorView.restore(snap.turns);
   if (snap.closed && snap.progressScope === 'guest') recordGuestProgress(sessionId, { completed: true, completionXP: snap.completionXP || 0, category: snap.meta?.category });
@@ -4110,7 +4172,7 @@ async function resumeFromSnapshot(snap) {
   terminal.style.display    = 'flex';
   adjustForViewport();
 
-  print('[Session restored]', 'system');
+  if (!rollback) print('[Session restored]', 'system');
   if (m.scenario_id) print(`Scenario ID: ${m.scenario_id}`, 'system');
   printHr();
 
@@ -4158,7 +4220,7 @@ async function resumeFromSnapshot(snap) {
     setLoading(false);
     focusActionInput();
   }
-  configureTurnTimer(snap.timed_mode, snap.turns.length, true);
+  configureTurnTimer(snap.timed_mode, snap.turns.length, !rollback);
 }
 
 // ── Vitals monitor strip ─────────────────────────────────────────────────────
@@ -4862,7 +4924,7 @@ function resetCrewStatus() {
   });
 }
 
-function resetVitals() {
+function resetVitals({ preserveNotes = false } = {}) {
   monitorView.reset();
   ecgViewer.update([]);
   ecgViewer.close();
@@ -4889,7 +4951,7 @@ function resetVitals() {
     }
   }
   setVitalsPanelOpen(false);
-  clearVitalsScratch();
+  if (!preserveNotes) clearVitalsScratch();
   const nibpCell = document.getElementById('nibp-cell');
   if (nibpCell) nibpCell.classList.remove('nibp-active', 'nibp-loading');
 }

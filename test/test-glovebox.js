@@ -96,7 +96,7 @@ test('a pending clinical turn cannot overwrite concurrent rummaging', async () =
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   const session = Object.assign(Object.create({ async _send() { await pending; this.sceneMinute++; return { reply: 'done' }; } }), {
-    glovebox: createGlovebox('concurrent'), sceneMinute: 0,
+    glovebox: createGlovebox('concurrent'), sceneMinute: 0, turns: [], rollbackHistory: [], rollbackUsed: 0, turnRevision: 0,
   });
   const turn = Session.prototype.send.call(session, 'test');
   const id = gloveboxView(session.glovebox).active[0];

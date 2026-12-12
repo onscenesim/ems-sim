@@ -1184,6 +1184,32 @@ body.light-mode .brief-options-note { color: #536159; }
   user-select: none;
 }
 
+#rollback-controls {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 3px 10px;
+  background: var(--chrome-bg);
+  color: #222;
+  font: 13px var(--font-mono);
+}
+#rollback-controls[hidden] { display: none; }
+#rollback-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  background: var(--chrome-bg);
+  color: #111;
+  border: 2px solid;
+  border-color: var(--hi) var(--lo) var(--lo) var(--hi);
+  font: 11px var(--font-block);
+  cursor: pointer;
+}
+#rollback-btn:hover:not(:disabled) { background: #dedad4; }
+#rollback-btn:disabled { opacity: .45; cursor: default; }
+@media (any-pointer: coarse) { #rollback-btn { min-height: 44px; } }
+
 #send-btn {
   flex-shrink: 0;
   background: var(--chrome-bg);

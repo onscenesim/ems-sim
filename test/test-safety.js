@@ -98,6 +98,27 @@ test('bleeding control and junctional packing variants use one intervention', ()
   assert.equal(INTERVENTIONS.some(p => p.id === 'wound_packing_junctional'), false);
 });
 
+test('dictated equipment orders produce the same confirmation and dice as typed names', () => {
+  for (const [spoken, typed] of [
+    ['Eye gel', 'igel'], ['Place an eye gel', 'Place an igel'], ['Insert an I gel', 'Insert an igel'],
+    ['Place an O P A', 'Place an OPA'], ['Insert an N P A', 'Insert an NPA'],
+    ['Place an L M A', 'Place an LMA'], ['Start B V M', 'Start BVM'],
+    ['Start see pap', 'Start CPAP'], ['Insert an E T tube', 'Insert an ET tube'],
+    ['Place an eye gel and start B V M', 'Place an igel and start BVM'],
+  ]) {
+    const entries = detectAllProcedures(typed);
+    const keys = entries.map(entry => entry.key);
+    assert.deepEqual(detectAllProcedures(spoken).map(entry => entry.key), keys, spoken);
+    const { rolls } = detectWithConfirmation(spoken, {}, 'NORMAL', { allow: keys });
+    assert.deepEqual(rolls.map(roll => roll.procedure_id), entries.map(entry => entry.proc.id), spoken);
+    assert.ok(rolls.length && rolls.every(r => r.roll >= 1 && r.roll <= 20), spoken);
+    assert.equal(detectWithConfirmation(spoken, {}, 'NORMAL', { deny: keys }).rolls.length, 0);
+  }
+  for (const text of ['Apply eye gel to the left eye.', 'Use lubricating eye gel.', 'Do not insert an eye gel.']) {
+    assert.equal(detectWithConfirmation(text).rolls.length, 0, text);
+  }
+});
+
 test('common field abbreviations and intervention misspellings still trigger the intended procedure', () => {
   for (const [phrase, id] of [
     ['TQ', 'tourniquet'], ['apply a TQ', 'tourniquet'], ['TQ time', 'tourniquet_time'], ['tourniquet time', 'tourniquet_time'],
