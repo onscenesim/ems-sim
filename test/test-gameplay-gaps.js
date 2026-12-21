@@ -411,7 +411,8 @@ test('diversion at the hospital preserves the location and the saved reroute inc
 });
 
 test('typed arrival fast-forwards ongoing care and a parked crew footer cannot suppress arrival', async () => {
-  for (const order of ['Continue until we reach Lakeview', 'Keep doing ACLS til we reach the hospital', 'Skip to the hospital', 'Continue.']) {
+  for (const order of ['Continue until we reach Lakeview', 'Keep doing ACLS til we reach the hospital',
+    'Skip to the hospital', 'Can we just skip till arrival man', 'Continue.']) {
     const s = session();
     Object.assign(s.seed, { weather_id: 'clear', complication_type: 'none', routine_er_divert: false });
     response = 'The rig departs. [EN_ROUTE:nearest] [CREW_STATUS: partner=driving captain=not_on_scene] [TIME: 4:00]';
@@ -443,6 +444,14 @@ test('a bundled new treatment retains care and a stale on-scene footer leaves th
 
 test('quiet monitoring covers the remaining drive without requiring repeated half-minute turns', async () => {
   for (const order of [
+    'Monitor until arrival',
+    'I monitor until arrival.',
+    'MOnitor until arrival brah',
+    'Works for me. Continue monitoring.',
+    'I’ll monitor him til we get there.',
+    'Keep monitoring till we arrive.',
+    'Continue monitoring until arrival.',
+    'Monitor the patient until arrival unless something changes.',
     'Continue transport and monitoring',
     'Continue monitoring.',
     'Continue transport and monitoring until something happens',
@@ -456,6 +465,7 @@ test('quiet monitoring covers the remaining drive without requiring repeated hal
     response = 'The crew continues monitoring. The patient remains tachypneic. [VITALS: GCS=14 HR=130 RR=36] [TIME: 6:15]';
     const result = await s.send(order);
     assert.match(request, /NEW clinically meaningful change/);
+    assert.doesNotMatch(request, /This action can advance the clock no later/);
     assert.doesNotMatch(request, /do not narrate arrival or handoff on this turn/);
     assert.equal(s.sceneMinute, 30.75, order);
     assert.equal(s.transportStatus().phase, 'arrived', order);
@@ -470,13 +480,20 @@ test('quiet monitoring covers the remaining drive without requiring repeated hal
 });
 
 test('monitoring pauses at a new clinical change before carrying on to arrival', async () => {
-  for (const tag of ['[TRANSPORT_EVENT]', '']) {
+  for (const [order, tag] of [
+    ['Continue monitoring until something significant happens.', '[TRANSPORT_EVENT]'],
+    ['Continue monitoring until something significant happens.', ''],
+    ['Monitor until arrival', '[TRANSPORT_EVENT]'],
+    ['Monitor until arrival', ''],
+    ['Continue monitoring until arrival.', '[TRANSPORT_EVENT]'],
+    ['Keep monitoring till we arrive.', ''],
+  ]) {
     const s = session();
     Object.assign(s.seed, { weather_id: 'clear', complication_type: 'none', routine_er_divert: false });
     response = 'The rig departs. [EN_ROUTE:major] [CREW_STATUS: partner=driving captain=not_on_scene] [VITALS: GCS=14 HR=128 RR=36] [TIME: 5:45]';
     await s.send('Go to University Medical Center.');
     response = `The patient becomes confused and restless. ${tag} [VITALS: GCS=10 HR=150 RR=38] [TIME: 14:15]`;
-    const change = await s.send('Continue monitoring until something significant happens.');
+    const change = await s.send(order);
     assert.equal(s.sceneMinute, 14.25);
     assert.equal(s.transportStatus().phase, 'en_route');
     assert.equal(s.transportStatus().eta_seconds, 990);
@@ -516,6 +533,12 @@ test('physical arrival with a short model footer synchronizes the remaining ETA,
 test('reports, specific assessments, bundled treatments, stops and future arrival mentions do not fast-forward', async () => {
   for (const [order, reportMode] of [
     ['Continue monitoring.', true],
+    ['I monitor until arrival.', true],
+    ['Monitor until arrival and cycle NIBP.', false],
+    ['Monitor until we reach Lakeview.', false],
+    ['Monitor until arrival?', false],
+    ['Monitor for two minutes.', false],
+    ['Check the monitor.', false],
     ['Cycle NIBP', false],
     ['Check vitals. Continue monitoring.', false],
     ['Pull over and continue monitoring.', false],

@@ -135,19 +135,32 @@ function transportContext(session) {
   return `[CAD ROUTE STATE: T+${session.sceneMinute.toFixed(2)}; location=${location}; selected=${session.transportDest || 'none'}; moving=${session.moving}; arrived=${session.arrivedAtHospital}. Ground travel from this exact position (minutes:seconds): ${choices}. These times include the current road/weather conditions and any backtracking between hospitals. Use them for every ETA, comparison and reroute, including during a diversion. Hospital availability does not change distance. Do not invent a shortcut, reset to the scene, or arrive/transfer care before the drive is complete.]`;
 }
 
-function typedTransportSkip(session, text) {
-  if (session.arrivedAtHospital) return null;
-  const order = text.trim().toLowerCase().replace(/[.!]+$/, '');
-  const explicit = /^(?:please )?(?:skip(?: ahead)?|fast[ -]forward|jump(?: ahead)?)\s+(?:to|until)\s+(.+)$/.exec(order);
-  const ongoing = /^(?:please )?(?:continue(?:(?: with)? (?:current care(?: and monitoring)?|care|monitoring|acls|cpr|transport|driving))?|keep (?:going|driving|monitoring|doing (?:acls|cpr))|wait)\s+(?:until|til|till|'til)\s+(.+)$/.exec(order);
-  const endpoint = (explicit || ongoing)?.[1].replace(/^(?:we|you)\s+(?:reach|get to|arrive at)\s+/, '');
+function transportOrder(text) {
+  return text.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ')
+    .replace(/[.!]+$/, '').replace(/,? (?:please|man|bro|brah|dude)$/, '');
+}
+
+function arrivalEndpoint(session, phrase) {
+  const endpoint = phrase.replace(/^(?:we|you) (?:reach|get to|arrive at) /, '');
   const destination = session.transportDest;
   const hospital = session.seed.hospitals?.[destination]
     || REGIONS.find(r => r.id === session.seed.region)?.hospitals?.[destination];
   const name = hospital?.name?.toLowerCase();
-  const generic = /^(?:(?:the )?(?:hospital|er|ed|emergency department|ambulance bay|(?:hospital|ed) bay|arrival|hospital arrival|end of transport)|(?:we|you) arrive)$/;
-  if (!endpoint || (!generic.test(endpoint) && !(name && (endpoint === name || endpoint === name.split(' ')[0])))) return null;
-  if (destination) return 'to_arrival';
+  const generic = /^(?:(?:the )?(?:hospital|er|ed|emergency department|ambulance bay|(?:hospital|ed) bay|arrival|hospital arrival|end of transport)|(?:we|you) (?:arrive|get there))$/;
+  return generic.test(endpoint) || Boolean(name && (endpoint === name || endpoint === name.split(' ')[0]));
+}
+
+function typedTransportSkip(session, text) {
+  if (session.arrivedAtHospital) return null;
+  const order = transportOrder(text);
+  const explicit = /^(?:can we (?:just )?)?(?:please )?(?:skip(?: ahead)?|fast[ -]forward|jump(?: ahead)?) (?:to|until|til|till|'til) (.+)$/.exec(order);
+  const ongoing = /^(?:please )?(?:continue(?:(?: with)? (?:current care(?: and monitoring)?|care|monitoring|acls|cpr|transport|driving))?|keep (?:going|driving|monitoring|doing (?:acls|cpr))|wait) (?:until|til|till|'til) (.+)$/.exec(order);
+  const endpoint = (explicit || ongoing)?.[1];
+  if (!endpoint || !arrivalEndpoint(session, endpoint)) return null;
+  // Monitoring on a modeled drive must allow an event to interrupt the trip.
+  if (ongoing && order.includes('monitoring') && session.moving
+      && roadNetwork(session.seed).ground[session.transportDest]) return null;
+  if (session.transportDest) return 'to_arrival';
   return explicit ? 'to_hospital' : null;
 }
 
@@ -156,15 +169,19 @@ function typedTransportSkip(session, text) {
 function monitoringTransport(session, text) {
   if (!session.moving || session.arrivedAtHospital || !session.transportPosition
       || !session.transportDest || (session.incident && !session.incident.resolved)) return false;
-  const order = text.trim().toLowerCase().replace(/[.!]+$/, '').replace(/\s+/g, ' ');
-  const match = /^(?:please )?(?:continue(?: (?:transport(?: and monitoring)?|monitoring(?: and transport)?|current care(?: and monitoring)?))?|keep (?:going|driving|monitoring))(?: (until|unless) (.+))?$/.exec(order);
-  if (!match) return false;
-  if (!match[1]) return true;
-  // These endpoints explicitly return control for something that needs a
-  // decision; they are not instructions to ignore a changing patient.
-  if (/^(?:something (?:significant )?happens|(?:the )?need for intervention arises|(?:an? )?(?:intervention|significant change) (?:is needed|occurs))$/.test(match[2])) return true;
-  const endpoint = match[2].replace(/ or something (?:significant )?happens$/, '');
-  return typedTransportSkip(session, 'continue monitoring until ' + endpoint) === 'to_arrival';
+  const order = transportOrder(text)
+    .replace(/^(?:ok(?:ay)?|works for me)[,.!] +/, '')
+    .replace(/^(?:please|(?:i|we)(?:'ll| will)?) /, '');
+  const interval = /^(.+?) (?:until|til|till|'til|unless) (.+)$/.exec(order);
+  const action = interval ? interval[1] : order;
+  const continuation = /^(?:continue(?: (?:with )?(?:transport(?: and monitoring)?|monitoring(?: and transport)?|current care(?: and monitoring)?))?|keep (?:going|driving|monitoring))$/;
+  // A bare "monitor" can refer to equipment. Require an explicit endpoint.
+  const monitor = /^monitor(?: (?:him|her|them|(?:the )?patient))?$/;
+  if (!continuation.test(action) && !(interval && monitor.test(action))) return false;
+  if (!interval) return true;
+  const endpoint = interval[2];
+  if (/^(?:something (?:(?:significant|bad) )?happens|something changes|(?:the )?need for intervention arises|(?:an? )?(?:intervention|significant change) (?:is needed|occurs))$/.test(endpoint)) return true;
+  return arrivalEndpoint(session, endpoint.replace(/,? (?:or|unless) something (?:(?:(?:significant|bad) )?happens|changes)$/, ''));
 }
 
 function hospitalArrivals(seed, text) {
