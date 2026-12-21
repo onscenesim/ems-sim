@@ -13,7 +13,14 @@ require.cache[require.resolve('../src/engine/api')] = { exports: {
       + '\n[PATIENT_FOCUS: patient_1 | Preview patient]'
       + `\n[VITALS: HR=${gcs === 14 ? 128 : 146} RR=38 GCS=${gcs} TrueSpO2=99 ETCO2=12]\n[TIME: ${time}]`;
     if (/^begin$/i.test(action)) return frame('Dispatch: "Local transport regression preview. Simulated salicylate poisoning, patient breathing deeply and rapidly."', '0:30');
-    if (/load/i.test(action)) return frame('The crew loads the patient into the parked ambulance.', '2:15', '[LOADING]\n[CREW_STATUS: partner=on_scene captain=not_on_scene]');
+    // Exercise the confirmed order even if narration stops at the bumper
+    // without a LOADING tag. The actual server must finish the move.
+    if (messages.at(-1).content.includes('LOAD THE PATIENT NOW')) {
+      return frame('The crew wheels the cot to the rear doors of the ambulance.', '2:15', '[CREW_STATUS: partner=on_scene captain=not_on_scene]');
+    }
+    if (messages.at(-1).content.includes('NOT being loaded')) {
+      return frame('The patient remains on scene.', '0:45', '[CREW_STATUS: partner=on_scene captain=not_on_scene]');
+    }
     if (/^transport to|^go to/i.test(action)) return frame('The ambulance departs for University Medical Center.', '5:45', '[EN_ROUTE:major]\n[CREW_STATUS: partner=driving captain=not_on_scene]');
     if (/^continue|^keep/i.test(action) && !history.includes('new clinical change')) {
       return frame('A new clinical change occurs during transport: the patient becomes confused and restless. The crew awaits your next decision.',

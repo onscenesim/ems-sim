@@ -46,16 +46,17 @@ function session(difficulty = 'NORMAL', atHospital = true) {
   return s;
 }
 
-function loadedScene(difficulty = 'NORMAL') {
+function onScene(difficulty = 'NORMAL', loaded = true) {
   const seed = rollScenario({ random_seed: 'missed-university-departure', region_id: 'SUBURBAN', provider_level: 'ALS', category: 'neuro', difficulty });
   Object.assign(seed, { weather_id: 'rain', complication_type: 'none', routine_er_divert: false,
     catastrophe: null, backup_present_on_arrival: false, crew_partner: 'Darnell Hughes', crew_transport_driver: 'Darnell Hughes' });
   const s = new Session(seed);
-  s.hasLoaded = true; s.sceneMinute = 5.5;
+  s.hasLoaded = loaded; s.sceneMinute = 5.5;
   s.crewStatus = { partner: 'on_scene', captain: 'not_on_scene', driver: null };
-  s.messages = [{ role: 'user', content: 'Load the patient.' },
-    { role: 'assistant', content: scene('The patient is secured inside the ambulance.', 5.5) }];
-  s.turns = [{ user: 'Load the patient.', assistant: 'The patient is secured inside the ambulance.', sceneMinute: 5.5 }];
+  const user = loaded ? 'Load the patient.' : 'Assess the patient.';
+  const assistant = loaded ? 'The patient is secured inside the ambulance.' : 'The patient is on the floor at home.';
+  s.messages = [{ role: 'user', content: user }, { role: 'assistant', content: scene(assistant, 5.5) }];
+  s.turns = [{ user, assistant, sceneMinute: 5.5 }];
   drafts = []; requests = [];
   return s;
 }
@@ -64,14 +65,20 @@ test('plain patient-loading orders load without model tags and permit the next d
   const { patientLoadingOrdered } = require('../src/engine/session');
   for (const order of [
     ...['ambulance', 'medic', 'ambo', 'box', 'RA', 'van', 'Rescue', 'rig', 'bus', 'unit'].flatMap(vehicle => [
-      `Load patient into ${vehicle}.`, `Move the patient to the ${vehicle}.`,
+      `Load patient into ${vehicle}.`, `Move the patient to the ${vehicle}.`, `Move to the ${vehicle}.`,
     ]), 'Load the patient.', 'Load patient.', 'Load her.',
     'Load him up.', 'Move patient to ambulance.', 'Get them in our rig.',
     'Load and go.', 'Scoop and run.', 'Package and move.',
     'Is the monitor ready? Load the patient into the ambulance.',
+    'Yeah. PE maybe? Anyways, NRB at 15LPM, ETCO2 NC, move to ambulance',
+    'Call for backup. Place pads. Move patient to the cot and move to the ambulance',
+    'Place an igel airway. Move to the ambulance',
+    'OMFG MOVE TO THE AMBULANCE!',
+    'I am giving you the word, move into the ambulance bro',
+    "Let's move to our rig.", 'Please move into the truck now.',
   ]) {
     assert.equal(patientLoadingOrdered(order), true, order);
-    const s = loadedScene(); s.hasLoaded = false;
+    const s = onScene('HARD', false);
     // Deliberately omit LOADING: the ordered action must still commit loading.
     const loadAndGo = /^(?:Load and go|Scoop and run)/i.test(order);
     drafts = [scene(loadAndGo ? 'The patient is secured inside and the ambulance departs toward Lakeview Community Hospital.' : 'The patient is secured inside the parked ambulance.', 7.5, loadAndGo ? '[EN_ROUTE:nearest]' : '', loadAndGo ? 'driving' : 'on_scene')];
@@ -82,11 +89,46 @@ test('plain patient-loading orders load without model tags and permit the next d
     if (loadAndGo) continue;
     assert.match(requests[0].at(-1).content, /LOAD THE PATIENT NOW/);
     drafts = [scene('The ambulance departs toward University Medical Center.', 8, '[EN_ROUTE:major]', 'driving')];
-    const departed = await s.send('Go to University.');
+    const departed = await s.send('Go to university hospital');
     assert.equal(departed.enRoute, true, order);
     assert.equal(s.moving, true, order);
     assert.equal(s.transportDest, 'major', order);
   }
+});
+
+test('a stalled cot reaches the inside of the ambulance in the confirmed turn and stays loaded', async () => {
+  const s = onScene('HARD', false);
+  drafts = [
+    scene('The cot is wheeled to the back of the ambulance. Ventilations continue.', 7),
+    scene('Ventilations continue.', 7.5, '[LOADING]'),
+    scene('The ambulance departs toward University Medical Center.', 8, '[EN_ROUTE:major]', 'driving'),
+  ];
+  const load = await s.send('Move into the ambulance.');
+  assert.equal(load.loading, true);
+  assert.equal(s.moving, false);
+  assert.equal(s.transportDest, null);
+  assert.match(load.reply, /Ventilations continue.*secured inside the ambulance/s);
+  assert.doesNotMatch(load.reply, /\[LOADING\]/);
+  assert.match(s.messages.at(-1).content, /secured inside the ambulance.*\[LOADING\]/s);
+  const again = await s.send('Move to the ambulance.');
+  assert.equal(again.loading, false);
+  assert.match(requests[1].at(-1).content, /patient secured inside the parked ambulance/);
+  assert.doesNotMatch(requests[1].at(-1).content, /LOAD THE PATIENT NOW/);
+  const departure = await s.send('Go to university hospital');
+  assert.equal(departure.loading, false);
+  assert.equal(departure.enRoute, true);
+  assert.equal(departure.transportDest, 'major');
+});
+
+test('untagged model commentary about loading never enters the scene or saved history', async () => {
+  const s = onScene('HARD', false);
+  drafts = [
+    'Why did the server inject that? ' + 'Is this a transport order or a loading order? '.repeat(6),
+    scene('The crew remains on scene.', 6),
+  ];
+  await s.send('Check the monitor.');
+  assert.match(requests[1].at(-1).content, /out of scene/);
+  assert.doesNotMatch(JSON.stringify([s.turns, s.messages]), /server inject/);
 });
 
 test('mentions, questions, future plans and medication/equipment loading do not load patients', async () => {
@@ -98,9 +140,15 @@ test('mentions, questions, future plans and medication/equipment loading do not 
     'We already loaded the patient.', 'The patient says "load the patient".',
     'Package the patient.', 'Give a loading dose of amiodarone.',
     'Load the monitor.', 'Load patient records.', 'Load the patient chart.',
+    'Move patient to the cot.', 'Move the monitor to the ambulance.', 'Move to the back.',
+    'Should we move to the ambulance?', 'Are we ready to move into the rig?',
+    'Do not move to the ambulance.', 'If stable, move to the truck.',
+    "After the IV we'll move to the ambulance.", 'The patient says "move to the rig".',
+    'I move to the ambulance.', 'Have my partner move into the ambulance.',
+    'Move to the ambulance to grab the monitor.', 'Move to the ambulance bay.',
   ]) {
     assert.equal(patientLoadingOrdered(order), false, order);
-    const s = loadedScene(); s.hasLoaded = false;
+    const s = onScene('NORMAL', false);
     drafts = [scene('The crew remains on scene.', 6)];
     const result = await s.send(order);
     assert.equal(result.loading, false, order);
@@ -112,7 +160,7 @@ test('mentions, questions, future plans and medication/equipment loading do not 
 test('the real loading confirmation commits the confirmed order once and honors crossing it off', async () => {
   for (const proceed of [true, false]) {
     const id = randomUUID(), ownerId = 'loading-confirmation-owner';
-    const initial = loadedScene(); initial.hasLoaded = false;
+    const initial = onScene('HARD', false);
     const s = restoreSession({ ...structuredClone(initial), id, ownerId });
     const handler = router.stack.find(entry => entry.route?.path === '/:id/turn').route.stack[0].handle;
     async function turn(body) {
@@ -121,9 +169,10 @@ test('the real loading confirmation commits the confirmed order once and honors 
         { status() { return this; }, json(value) { payload = value; return this; } });
       return payload;
     }
-    const body = { message: 'Load patient into ambulance.', operation_id: randomUUID() };
+    const body = { message: 'Move to the ambulance.', operation_id: randomUUID() };
     const proposed = await turn(body);
     assert.deepEqual(proposed.needs_confirmation.map(row => row.key), ['load_patient|']);
+    assert.equal(proposed.needs_confirmation[0].sentence, 'Move to the ambulance');
     assert.equal(s.hasLoaded, false);
     assert.equal(requests.length, 0);
     drafts = [scene(proceed ? 'The crew secures the patient in the parked ambulance.' : 'The patient stays on scene.', 7.5)];
@@ -139,7 +188,7 @@ test('the real loading confirmation commits the confirmed order once and honors 
 });
 
 test('hospital arrival requires arrival language or an actual hospital location', () => {
-  const seed = loadedScene().seed;
+  const seed = onScene().seed;
   seed.unit_name = 'Medic 96';
   for (const text of [
     'Destiny: "We\'re on the interstate, about twenty-three minutes out from University Medical Center! How\'s he doing back there?"',
@@ -282,7 +331,7 @@ test('an interstate ETA during established airway care cannot skip the remaining
 
 test('the exact bundled University departure executes without another go-ahead in every mode', async () => {
   for (const difficulty of ['EASY', 'NORMAL', 'HARD', 'BLACK_CLOUD']) {
-    const s = loadedScene(difficulty);
+    const s = onScene(difficulty);
     const order = 'Recovery position. 0 degree bed angle (for now.) 12 lead EKG. Check pupils. Obtain IV access. Go to university, tell Cap to meet us enroute.';
     const parked = scene('Hughes steps back inside, shutting the rig door. Hughes: "University is ready for our update. Whenever you are ready to roll, give the word."', 9);
     const moving = scene('The patient is positioned, pupils checked and the requested ECG and IV attempt completed. The ambulance pulls away toward University Medical Center.', 9);
@@ -308,7 +357,7 @@ test('the exact bundled University departure executes without another go-ahead i
 });
 
 test('two parked drafts cannot consume scene time after a clear departure order', async () => {
-  const s = loadedScene(); const before = structuredClone(s);
+  const s = onScene(); const before = structuredClone(s);
   const parked = scene('The ambulance remains parked. Hughes: "Say when you are ready to roll."', 6);
   drafts = [parked, parked];
   await assert.rejects(s.send('Go to University.'), /No changes were saved/);
@@ -319,7 +368,7 @@ test('destination selection, questions, quoted orders and explicit holds do not 
   for (const order of ['University Medical Center.', 'Select University Medical Center.', 'Should we go to University?',
     'If stable, go to University.', 'Tell the patient "go to University".', 'Wait for backup before we go to University.',
     'Go to University. Stop the ambulance briefly to finish the ECG.']) {
-    const s = loadedScene();
+    const s = onScene();
     drafts = [scene('The patient remains loaded in the parked ambulance.', 6)];
     await s.send(order);
     assert.equal(s.moving, false, order);
@@ -328,7 +377,7 @@ test('destination selection, questions, quoted orders and explicit holds do not 
 });
 
 test('an active server incident still blocks a newly ordered departure', async () => {
-  const s = loadedScene();
+  const s = onScene();
   s.seed.complication_type = 'catastrophic'; s.seed.catastrophe = { id: 'ambulance_wont_start' };
   drafts = [scene('The ambulance will not start. Request replacement transport.', 6)];
   await s.send('Go to University.');
@@ -340,7 +389,7 @@ test('an active server incident still blocks a newly ordered departure', async (
 test('typed generic and named departures appear in the real confirmation panel before state changes', async () => {
   for (const [message, destination] of [['Go to hospital.', 'nearest'], ['Go to Uni.', 'major'], ['Go to University.', 'major'], ['Go to Lakeview.', 'nearest']]) {
     const id = randomUUID(), ownerId = 'departure-confirmation-owner';
-    const s = restoreSession({ ...structuredClone(loadedScene()), id, ownerId });
+    const s = restoreSession({ ...structuredClone(onScene()), id, ownerId });
     const handler = router.stack.find(entry => entry.route?.path === '/:id/turn').route.stack[0].handle;
     let payload;
     const response = { status() { return this; }, json(value) { payload = value; return this; } };
@@ -358,7 +407,7 @@ test('typed generic and named departures appear in the real confirmation panel b
 test('confirmed bundled care departs once and crossing off departure preserves the other orders', async () => {
   for (const proceed of [true, false]) {
     const id = randomUUID(), ownerId = 'departure-confirmation-owner';
-    const s = restoreSession({ ...structuredClone(loadedScene()), id, ownerId });
+    const s = restoreSession({ ...structuredClone(onScene()), id, ownerId });
     const handler = router.stack.find(entry => entry.route?.path === '/:id/turn').route.stack[0].handle;
     async function turn(body) {
       let payload;

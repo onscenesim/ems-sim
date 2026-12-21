@@ -202,9 +202,9 @@ function stripProviderSpeech(text) {
 // than portraying the scene. The OB transcript contained only "She's stable.
 // Call a report to the hospital" — no speaker, vitals, crew, or clock — and the
 // old path committed that text as if it were an ordinary scene turn. Keep this
-// narrow: long narration and partial-tag replies still use existing fallbacks.
+// narrow: keep long narration unless it's discussing internal prompt mechanics.
 function isUnframedSceneReply(reply) {
-  return reply.trim().length <= 240
+  return (reply.trim().length <= 240 || /\b(?:LLM|server inject(?:s|ed)?|system prompt|EVENT ORDER)\b/i.test(reply))
     && !/\[(?:TIME|VITALS|CREW_STATUS|PATIENT_FOCUS|LOADING|EN_ROUTE|BACKUP|BASE_CONTACT):?\b/i.test(reply);
 }
 
@@ -303,14 +303,9 @@ function parseSecondPatientTag(reply) {
 }
 
 function parseEventTags(reply) {
-  let loading      = false;
   let enRoute      = false;
   let transportDest = null;   // 'nearest' | 'major'
-  let cleaned = reply;
-  if (/\[LOADING\]/i.test(cleaned)) {
-    loading = true;
-    cleaned = cleaned.replace(/\s*\[LOADING\]\s*/gi, ' ');
-  }
+  let cleaned = reply.replace(/\s*\[LOADING\]\s*/gi, ' ');
   // Accept [EN_ROUTE], [EN_ROUTE:nearest], [EN_ROUTE: nearest], [EN_ROUTE:major].
   // The model frequently writes a space after the colon ("[EN_ROUTE: nearest]");
   // without tolerating it the tag never matched, so departure never fired and the
@@ -324,7 +319,7 @@ function parseEventTags(reply) {
   // Strip ANY [EN_ROUTE…] tag from the visible text, including malformed/placeholder
   // forms (e.g. "[EN_ROUTE: pending destination]") that don't fire transport.
   cleaned = cleaned.replace(/\s*\[EN_ROUTE\b[^\]]*\]\s*/gi, ' ');
-  return { cleanedReply: cleaned.trim(), loading, enRoute, transportDest };
+  return { cleanedReply: cleaned.trim(), enRoute, transportDest };
 }
 
 /**
@@ -369,26 +364,43 @@ function parseBackupTag(reply) {
 // never updating even though backup was narrated and arrived.
 const BACKUP_REQUEST_RE = /\b(?:(?:call(?:ing)?|send|request(?:ing)?|get\s+me|dispatch|need)\s+(?:me\s+|us\s+|for\s+|a\s+|an\s+|another\s+|additional\s+|the\s+|some\s+)*(?:backup|back-?up|help|second\s+(?:unit|medic|ambulance|crew)|another\s+(?:unit|medic|ambulance|crew)|additional\s+(?:units?|medics?|personnel|resources?)|engine\s*(?:company)?|fire(?:\s+department)?|rescue|mutual\s+aid)|\b(?:engine|ladder|truck|rescue)\s+company\b)/i;
 
-// An unambiguous order to LOAD the patient into the ambulance — movement INTO
-// the vehicle, or a classic load idiom. Deliberately narrower than the
-// `packaging` procedure (which also covers on-scene packaging like backboarding
-// and extrication that are NOT loading). The model sometimes defers a plain load
-// order or drops [LOADING] (observed: "move the patient to the ambulance"
-// registered as packaging, loading never fired, the destination panel never
-// appeared) — this drives loading deterministically so the panel always fires.
-const LOAD_REQUEST_RE = /\b(?:(?:load|get|bring|take|put|wheel|roll|move)\s+(?:up\s+)?(?:him|her|them|'?em|(?:the\s+)?(?:patient|kid|child|boy|girl|man|woman|pt|stretcher|cot))\s+(?:up\s+)?(?:in|into|in\s?to|to|on|onto|aboard)\s+(?:(?:the|our)\s+)?(?:ambulance|rig|truck|unit|bus|van|medic|ambo|box|ra|rescue|wagon|back)|load\s+(?:him|her|them|'?em|(?:the\s+)?(?:patient|kid|child|boy|girl|man|woman|pt))(?!\w|\s+(?:records?|charts?|files?|data)\b)(?:\s+up)?|load\s+(?:and|&)\s+go|scoop\s+(?:and|&)\s+(?:run|go)|package\s+(?:and|&)\s+(?:move|load|go))\b/i;
-
-// Interrogative / hypothetical framing — don't force a load on a question
-// ("should we load him up?", "are we ready to move to the rig?").
+// Loading is a transport decision, separate from the packaging procedure.
+// Both confirmation and execution use the same command and vehicle vocabulary.
+const LOAD_VEHICLE = String.raw`(?:ambulance|rig|truck|unit|bus|van|medic|ambo|box|ra|rescue|wagon)`;
+const LOAD_PATIENT = String.raw`(?:him|her|them|'?em|(?:the\s+)?(?:patient|kid|child|boy|girl|man|woman|pt))`;
+const LOAD_REQUEST_RE = new RegExp(String.raw`\b(?:` + [
+  String.raw`(?:load|get|bring|take|put|wheel|roll|move)\s+(?:up\s+)?(?:${LOAD_PATIENT}|(?:the\s+)?(?:stretcher|cot))\s+(?:up\s+)?(?:in|in\s?to|to|on|onto|aboard)\s+(?:(?:the|our)\s+)?(?:${LOAD_VEHICLE}|back)`,
+  String.raw`load\s+${LOAD_PATIENT}(?!\w|\s+(?:records?|charts?|files?|data)\b)(?:\s+up)?`,
+  String.raw`load\s+(?:and|&)\s+go|scoop\s+(?:and|&)\s+(?:run|go)|package\s+(?:and|&)\s+(?:move|load|go)`,
+  // "Move to the ambulance" implies the patient. Never make the object
+  // optional for get/take/bring or treat "move to the back" as a vehicle.
+  String.raw`(?<shorthand>move\s+(?:in\s?to|to)\s+(?:(?:the|our)\s+)?${LOAD_VEHICLE})`,
+].join('|') + String.raw`)\b`, 'i');
 const LOAD_QUESTION_RE = /\b(?:should|shall|can|could|are|is|ready|when|do)\s+(?:we|i|you|he|she|they|it)\b/i;
+
 // Preserve loading idioms across the command parser's conjunction boundaries.
 // Check questions per clause so an unrelated question cannot cancel a load order.
-function patientLoadingOrdered(text) {
+function patientLoadingRequest(text) {
   const commands = String(text).replace(/\b(load and go|scoop and (?:run|go)|package and (?:move|load|go))\b/gi,
     match => match.replace(/ and /i, ' & '));
-  return commandClauses(commands).some(clause => LOAD_REQUEST_RE.test(clause.text)
-    && !LOAD_QUESTION_RE.test(clause.text)
-    && !/\b(?:after|once|will|we['’]ll|I['’]ll)\b/i.test(clause.text));
+  for (const { text: clause } of commandClauses(commands)) {
+    if (LOAD_QUESTION_RE.test(clause) || /\b(?:after|once|will|we['’]ll|I['’]ll)\b/i.test(clause)) continue;
+    const match = LOAD_REQUEST_RE.exec(clause);
+    if (!match) continue;
+    if (match.groups.shorthand) {
+      // Exclude individual crew movements, preparations and equipment runs.
+      const before = clause.slice(0, match.index).split(',').at(-1);
+      const after = clause.slice(match.index + match[0].length);
+      if (/\b(?:i|you|he|she|they|partner|captain|driver|crew|to|ready|before|until|wait|when)\b/i.test(before)
+          || /^\s+(?:bay|doors?|to (?:get|grab|fetch|retrieve|bring|pick up)|for (?:the |a )?(?:gear|equipment|supplies|monitor|stretcher|cot))\b/i.test(after)) continue;
+    }
+    return match[0];
+  }
+  return null;
+}
+
+function patientLoadingOrdered(text) {
+  return patientLoadingRequest(text) !== null;
 }
 
 const REROUTE_RE = /\b(?:divert|redirect|reroute|switch|change|transport|drive|go|head|depart|take)\b/i;
@@ -1043,7 +1055,10 @@ class Session {
     // this turn instead of deferring it, so narration and the [LOADING] tag agree.
     if (wantsLoad && !incidentBlocksLoad()) {
       const _capStatus = (this.crewStatus && this.crewStatus.captain) || 'not_on_scene';
-      messageText += '\n\n[SYSTEM NOTE: LOAD THE PATIENT NOW. The provider ordered the patient loaded into the ambulance. Resolve loading COMPLETELY this turn — narrate the crew packaging and moving the patient into the rig — and emit [LOADING]. Unless the provider ALSO explicitly named a destination to drive to in THIS same message, the unit is loaded but PARKED: do NOT emit [EN_ROUTE], do NOT narrate the rig pulling away or arriving anywhere, and keep the crew on scene ([CREW_STATUS: partner=on_scene captain=' + _capStatus + ']). ' + DESTINATION_DIALOGUE_POLICY + ']';
+      const afterLoading = departureRequired
+        ? 'Then follow the SYSTEM DEPARTURE ORDER above.'
+        : 'The unit is loaded but PARKED. Do NOT emit [EN_ROUTE] or narrate departure. Keep the crew on scene ([CREW_STATUS: partner=on_scene captain=' + _capStatus + ']).';
+      messageText += '\n\n[SYSTEM NOTE: LOAD THE PATIENT NOW. Complete the move this turn with the patient secured INSIDE the ambulance and emit [LOADING]. Do not stop at the bumper or ask for another go-ahead. ' + afterLoading + ' ' + DESTINATION_DIALOGUE_POLICY + ']';
     }
     // Player ✗'d the LOAD PATIENT confirm row — the wording mentioned the rig but
     // the patient is staying put this turn.
@@ -1291,6 +1306,15 @@ class Session {
 
     rawReply = reconcileIncident(this, rawReply, incidentContext, parseEventTags(rawReply).transportDest, userText, parseTimeTag(rawReply).timeMinutes);
     const committedDeparture = incidentContext.recoveredDestination || departureRequired;
+    const committedLoad = !this.hasLoaded && !incidentBlocksLoad() && (wantsLoad || skipMode === 'to_ambulance');
+    // A missing tag used to leave the narrator's history at the bumper even
+    // when the server had loaded the patient. Finish that same turn in both.
+    if (committedLoad && !/\[LOADING\]/i.test(rawReply)) {
+      const notice = committedDeparture || /\[EN_ROUTE\b|\b(?:secured|loaded) (?:in|inside|into|aboard)\b/i.test(rawReply)
+        ? '' : 'The crew locks the cot in place with the patient secured inside the ambulance.\n';
+      rawReply = rawReply.replace(/(?=\[(?:EN_ROUTE\b|CREW_STATUS:|PATIENT_FOCUS:|VITALS:|TIME:)|$)/i,
+        '\n' + notice + '[LOADING]\n');
+    }
     if (committedDeparture) {
       const routeTag = `[EN_ROUTE:${committedDeparture}]`;
       rawReply = /\[EN_ROUTE[^\]]*\]/i.test(rawReply)
@@ -1325,11 +1349,7 @@ class Session {
     const { cleanedReply: demoClean, demoSource } = parseDemoTag(crewClean);
     const { cleanedReply: cleanedAfterTags, secondPatient } = parseSecondPatientTag(demoClean);
     const { cleanedReply: timeClean, timeMinutes } = parseTimeTag(cleanedAfterTags);
-    // `loading` is reassigned by the safety net below (auto-load when the unit
-    // departs without a prior [LOADING]), so this must be `let`, not `const` —
-    // declaring it `const` threw "Assignment to constant variable" and 500'd every
-    // depart-without-separate-load turn (e.g. skip-to-hospital straight from scene).
-    let { cleanedReply: eventClean, loading, enRoute, transportDest } = parseEventTags(timeClean);
+    let { cleanedReply: eventClean, enRoute, transportDest } = parseEventTags(timeClean);
     if (committedDeparture) {
       enRoute = true;
       transportDest = committedDeparture;
@@ -1431,13 +1451,7 @@ class Session {
     this.demoSource = primaryRecord.source || null;
     if (secondPatient && this.patientRecords.length === 1) ensurePatientRecord(this.patientRecords, 'patient_2');
     if (secondPatient || this.patientRecords.length > 1) this.secondPatientFound = true;
-    // Skip turns drive the transport phase DETERMINISTICALLY from the skip target.
-    // The model often omits [LOADING]/[EN_ROUTE] during a time-skip, which left the
-    // load/depart animations un-fired and the arrival inconsistent (arrived=true but
-    // moving=false). Force the phase here; the safety net below auto-loads if needed
-    // and sets moving/hasLoaded, so the client's load/depart animations always fire.
-    if (skipMode === 'to_ambulance') loading = true;
-    else if (skipMode === 'to_hospital' || skipMode === 'to_arrival') enRoute = true;
+    if (skipMode === 'to_hospital' || skipMode === 'to_arrival') enRoute = true;
     // Narration fallback: if the model clearly describes the unit departing FOR THE
     // HOSPITAL but forgot the [EN_ROUTE] tag, treat it as en route so the transport
     // phase (and the SKIP button, which only appears once moving) engages. Keys on the
@@ -1488,10 +1502,7 @@ class Session {
     if (this.incident && !this.incident.resolved) {
       enRoute = false;
       this.arrivedAtHospital = false;
-      if (incidentBlocksLoad()) loading = false;
     }
-    // Safety net: if EN_ROUTE fires but LOADING was never emitted (Claude combined both into
-    // one turn without tagging loading), auto-inject loading so the animation fires correctly.
     if (enRoute) {
       // Record which hospital the unit committed to so the destination panel can
       // mark the chosen side when it flashes on a load-and-go.
@@ -1506,14 +1517,9 @@ class Session {
           ? travelSeconds(network, this.transportPosition, this.transportDest) / 60 : null;
       }
     }
-    if (enRoute && !this.hasLoaded) {
-      loading = true;
-    }
-    // Deterministic load fallback: the provider unambiguously ordered the patient
-    // into the rig this turn — fire loading even if the model narrated a deferral
-    // or dropped [LOADING], so the load animation and destination panel appear.
-    if (wantsLoad && !incidentBlocksLoad()) loading = true;
-    if (!loadOrdered && !skipMode && !enRoute) loading = false;
+    // A loading event is a transition authorized by the order or a departure.
+    // A narrator's tag can neither cause nor veto it, or replay it on later turns.
+    let loading = committedLoad || (enRoute && !this.hasLoaded);
     if (loading) this.hasLoaded = true;
     if (enRoute) this.moving = true; // ambulance is rolling — CPR DC increases
     if (committedDeparture) {
@@ -1800,5 +1806,6 @@ module.exports = {
   buildTurnContextFlags,
   LOAD_REQUEST_RE,
   LOAD_QUESTION_RE,
+  patientLoadingRequest,
   patientLoadingOrdered,
 };

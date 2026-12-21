@@ -128,7 +128,9 @@ function transportContext(session) {
     const seconds = travelSeconds(network, position, key);
     return { key, name: hospitals?.[key]?.name || key, seconds };
   });
-  const location = at ? `at ${hospitals?.[at]?.name || at}` : 'on the established road network';
+  const location = at ? `at ${hospitals?.[at]?.name || at}`
+    : session.hasLoaded && !session.transportDest ? 'patient secured inside the parked ambulance on scene'
+    : 'on the established road network';
   const choices = routes.map(r => `${r.key} / ${r.name}: ${Math.floor(r.seconds / 60)}:${String(r.seconds % 60).padStart(2, '0')}`).join('; ');
   return `[CAD ROUTE STATE: T+${session.sceneMinute.toFixed(2)}; location=${location}; selected=${session.transportDest || 'none'}; moving=${session.moving}; arrived=${session.arrivedAtHospital}. Ground travel from this exact position (minutes:seconds): ${choices}. These times include the current road/weather conditions and any backtracking between hospitals. Use them for every ETA, comparison and reroute, including during a diversion. Hospital availability does not change distance. Do not invent a shortcut, reset to the scene, or arrive/transfer care before the drive is complete.]`;
 }

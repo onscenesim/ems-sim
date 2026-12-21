@@ -20,7 +20,7 @@ const { PLAYER_SELECTABLE_CATEGORIES, isMultiPatientSeed } = require('../../engi
 const { detectAllProcedures, splitCareCheckpoint } = require('../../engine/dice');
 const { SHOCK_PROC_IDS, resolveShock } = require('../../engine/shock');
 const { hasCardiacMonitor, unavailableProcedure } = require('../../engine/equipment');
-const { LOAD_REQUEST_RE, patientLoadingOrdered } = require('../../engine/session');
+const { patientLoadingRequest } = require('../../engine/session');
 const { typedTransportSkip, departureConfirmation } = require('../../engine/transport');
 const { revealedCatastrophe } = require('../../engine/catastrophes');
 
@@ -648,13 +648,14 @@ router.post('/:id/turn', async (req, res) => {
     // dice skill: surface a LOAD PATIENT row whenever the wording orders the
     // patient into the rig and the unit isn't already loaded or moving. The key
     // 'load_patient|' round-trips through proc_allow/proc_deny like any other.
-    if (patientLoadingOrdered(msg) && !session.hasLoaded && !session.moving) {
+    const loadRequest = !session.hasLoaded && !session.moving && patientLoadingRequest(msg);
+    if (loadRequest) {
       items.push({
         key:          'load_patient|',
         procedure_id: 'load_patient',
         matched:      null,
         reason:       null,
-        sentence:     (msg.match(LOAD_REQUEST_RE) || [''])[0],
+        sentence:     loadRequest,
       });
     }
     const departure = departureConfirmation(session, msg);
