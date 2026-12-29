@@ -45,3 +45,20 @@
   .ems-demo #demo-guide .demo-meta { display:none; }
   .ems-demo #demo-guide p { margin:0 0 4px; }
 }
+.ems-demo #demo-guide .demo-meta span { text-transform:uppercase; }
+.ems-demo #demo-guide.demo-playing { pointer-events:none; }
+.ems-demo #demo-guide.demo-playing::before {
+  content:'Scripted demonstration'; position:fixed; top:8px; left:50%; transform:translateX(-50%);
+  font:bold 11px/1.4 system-ui,sans-serif; letter-spacing:.08em; text-transform:uppercase;
+  color:#fff; background:#193550; padding:4px 10px; white-space:nowrap;
+}
+.ems-demo #demo-guide.demo-playing { z-index:9600; background:none; box-shadow:none; border:0; }
+.ems-demo #demo-guide.demo-playing > * { visibility:hidden; }
+.ems-demo #defib-overlay.shock-wait #defib-control::after {
+  content:'When charged, press the red shock button.'; grid-column:1/-1;
+  color:white; text-align:center; font:14px/1.35 system-ui,sans-serif;
+}
+.ems-demo #defib-overlay.shock-interactive #defib-svg { height:min(300px,40dvh); }
+@media (max-height:540px) {
+  .ems-demo #defib-overlay.shock-interactive #defib-svg { height:24dvh; }
+}
