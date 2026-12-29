@@ -1308,8 +1308,9 @@ if (themeToggleHdr)   themeToggleHdr.addEventListener('click',   toggleTheme);
 if (themeToggleStart) themeToggleStart.addEventListener('change', toggleTheme);
 applyTheme();
 
-const initialPlayerReady = refreshPlayer();
-checkResume();
+const demoRequested = document.documentElement.classList.contains('ems-demo');
+const initialPlayerReady = demoRequested ? Promise.resolve() : refreshPlayer();
+if (!demoRequested) checkResume();
 
 // ── Start scenario ────────────────────────────────────────────────────────
 
@@ -4759,7 +4760,7 @@ const monitorView = MonitorUI.mount(document, {
     });
   },
   cycleBP: () => sendTurn('Cycle NIBP', { isReport: false }),
-  canCycleBP: () => !!sessionId && !isClosed && !sendingTurn && currentVitals?.BP != null,
+  canCycleBP: () => (!!sessionId || window.EMSTutorial?.demo === true) && !isClosed && !sendingTurn && currentVitals?.BP != null,
   getMinute: () => monitorSceneMinute,
   getSessionId: () => sessionId,
   canScheduleBP: () => !!sessionId && !isClosed && localTranscript?.meta?.provider_level !== 'BLS',
@@ -5106,7 +5107,7 @@ userInput.addEventListener('input', scheduleViewportUpdate);
 document.addEventListener('click', e => {
   const cell = e.target && e.target.closest('#nibp-cell');
   if (cell && cell.classList.contains('nibp-active') && !cell.classList.contains('nibp-loading')) {
-    if (!sessionId || isClosed) return;
+    if ((!sessionId && !window.EMSTutorial?.demo) || isClosed) return;
     sendTurn('Cycle NIBP');
   }
 });

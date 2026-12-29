@@ -1,0 +1,47 @@
+.ems-demo #start-screen, .ems-demo #glovebox-btn, .ems-demo #notepad-stickers-edit,
+.ems-demo #rollback-controls, .ems-demo #turn-timer { display:none !important; }
+.ems-demo #terminal { height:calc(var(--terminal-height, 100dvh) - var(--demo-height, 154px)) !important; }
+.ems-demo #dice-overlay { top:calc((100dvh - var(--demo-height, 154px)) / 2); }
+.ems-demo #output { font-size:clamp(16px, 1.4vw, 19px); }
+.ems-demo #output .line { line-height:1.4; }
+.ems-demo #nibp-cell:focus-visible { outline:2px solid #fccd69; outline-offset:-3px; }
+.ems-demo .demo-focus { outline:2px dashed #eab044 !important; outline-offset:-3px; }
+.ems-demo #demo-guide {
+  position:fixed; bottom:6px; left:8px; right:10px; z-index:155;
+  padding:10px 20px 11px 43px; max-height:40dvh; overflow-y:auto;
+  font:16px/1.35 system-ui, sans-serif; letter-spacing:normal;
+}
+#demo-guide .demo-meta, #demo-guide .demo-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:7px;
+}
+#demo-guide .demo-meta {
+  font:bold 12px/1.2 'Courier New', monospace; letter-spacing:.035em;
+  justify-content:space-between; color:#455971;
+}
+#demo-guide p { margin:5px 0 8px; color:#172f47; }
+#demo-guide a { color:#243f60; text-underline-offset:3px; }
+#demo-guide button {
+  font:600 14px/1.25 system-ui, sans-serif;
+  background:#fdfbf1; border:1px solid #496075; box-shadow:1px 2px #647686;
+  padding:6px 12px; min-height:34px; border-radius:3px;
+}
+#demo-guide button:hover, #demo-guide button:focus-visible { background:#e1ecfa; }
+#demo-guide button:active { transform:translateY(1px); box-shadow:none; }
+#demo-guide .demo-primary { background:#244663; color:white; }
+#demo-guide .demo-primary:hover, #demo-guide .demo-primary:focus-visible { background:#12304b; }
+#demo-guide .demo-restart { margin-left:auto; box-shadow:none; border:none; background:transparent; text-decoration:underline; }
+#demo-guide .demo-caption { font-size:12px; color:#445a68; }
+.ems-demo #output .learning-window { margin:0 auto; }
+@media (max-width:670px), (max-height:540px) {
+  .ems-demo #demo-guide { padding:8px 10px; left:3px; right:4px; bottom:5px; font-size:14px; }
+  #demo-guide .demo-meta { font-size:10px; letter-spacing:0; }
+  #demo-guide .demo-actions { gap:5px; }
+  #demo-guide .demo-actions button { font-size:13px; padding:6px 8px; min-height:34px; }
+  #demo-guide .demo-caption { display:none; }
+  .ems-demo #output .line { font-size:15px; }
+}
+@media (max-height:460px) {
+  .ems-demo #demo-guide { max-height:33dvh; }
+  .ems-demo #demo-guide .demo-meta { display:none; }
+  .ems-demo #demo-guide p { margin:0 0 4px; }
+}
