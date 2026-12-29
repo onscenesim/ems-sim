@@ -9,11 +9,11 @@
       document.documentElement.classList.add('ems-demo');
       document.title = 'EMS Terminal · Interactive demo';
       const css = document.createElement('link');
-      css.rel = 'stylesheet'; css.href = '/portfolio-demo.css?v=2';
+      css.rel = 'stylesheet'; css.href = '/portfolio-demo.css?v=3';
       document.head.append(css);
       document.addEventListener('DOMContentLoaded', () => {
         const demo = document.createElement('script');
-        demo.src = '/portfolio-demo.js?v=2';
+        demo.src = '/portfolio-demo.js?v=3';
         demo.onerror = () => location.replace('/');
         document.head.append(demo);
       }, { once: true });

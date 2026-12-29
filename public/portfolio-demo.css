@@ -62,3 +62,14 @@
 @media (max-height:540px) {
   .ems-demo #defib-overlay.shock-interactive #defib-svg { height:24dvh; }
 }
+.ems-demo #user-input[readonly] { color:#172f47; background:#f3f8fc; }
+.ems-demo #demo-guide.demo-playing[data-scene="epi"]::before {
+  content:'Scripted demonstration · IV epinephrine';
+}
+.ems-demo #demo-guide.demo-playing[data-scene="fluid"]::before {
+  content:'Scripted demonstration · Saline bolus';
+}
+@media (max-width:670px) {
+  .ems-demo #demo-guide.demo-playing::before { font-size:10px; letter-spacing:.03em; }
+  .ems-demo #report-btn:disabled:not(.report-active) { display:none; }
+}
