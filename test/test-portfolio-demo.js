@@ -29,9 +29,11 @@ function setup() {
   for (const id of ['input-row','nibp-cell','monitor-btn','vitals-expand']) get(id);
   let review,rolls=0;
   const ctx = {document, window:{matchMedia:()=>({matches:true})}, ResizeObserver:class{observe(){}},
+    outputViewport:{followsLatest:true},outputScrollFrame:null,
+    cancelAnimationFrame(id){ctx.cancelledFrame=id;},
     currentSceneMinute:0,monitorSceneMinute:0,reportMode:false,isClosed:false,
     applyVitals(v){ctx.vitals=v;}, applyPatientRecords(){},populateCrewPanel(){},applyCrewStatus(){},
-    resetToStart(){ctx.isClosed=false;}, updateReportBtn(){}, hideCrewPanel(){}, hideDrugPanel(){},
+    resetToStart(){ctx.isClosed=false;ctx.outputViewport.followsLatest=true;}, updateReportBtn(){}, hideCrewPanel(){}, hideDrugPanel(){},
     setInputEnabled(){},setVitalsPanelOpen(){}, print(){},printReply(){},scrollBottom(){},printRoll(){},
     showProcConfirm(){get('proc-confirm');},animateDiceRoll:async()=>{rolls++;},
     PracticeUI:{learning(data){review=data;return new Part();}}};
@@ -74,4 +76,18 @@ test('Demo uses the real order and report dispatch without a session',async()=>{
   d.api.endCall();
   assert.match(d.review().debriefText,/explicit comparison/);
   assert.equal(d.review().timeline.length,4);
+});
+
+test('Review opens at the tabs even with a queued transcript scroll',async()=>{
+  const d=setup();
+  await d.choose('Recheck vitals');
+  await d.choose('Monitor to arrival');
+  await d.choose('Current findings');
+  d.ctx.outputScrollFrame=23;
+  d.ctx.output.scrollTop=270;
+  d.api.endCall();
+  assert.equal(d.ctx.cancelledFrame,23);
+  assert.equal(d.ctx.outputScrollFrame,null);
+  assert.equal(d.ctx.outputViewport.followsLatest,false);
+  assert.equal(d.ctx.output.scrollTop,0);
 });

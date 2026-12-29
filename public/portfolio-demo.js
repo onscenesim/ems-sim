@@ -192,6 +192,13 @@
   function endCall() {
     if (phase !== 3 || rolling) return;
     phase = 4; isClosed = true; clearPanels();
+    // The transcript follows new messages. Keep the review tabs in view
+    // when hiding the action bar triggers the terminal's resize observer.
+    outputViewport.followsLatest = false;
+    if (outputScrollFrame !== null) {
+      cancelAnimationFrame(outputScrollFrame);
+      outputScrollFrame = null;
+    }
     const trend = /\b(from|initially|initial|earlier|before|first|was|were|improved|improving|changed|previously|91)\b/i.test(reportText);
     const feedback = trend ? 'Your report mentions an earlier finding or a change. Compare the wording with the timeline. Could the nurse picture Alex at first contact?' :
       'Try adding an explicit comparison. Alex could barely get two words out at first and spoke in full sentences on arrival.';
